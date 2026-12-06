@@ -4,6 +4,7 @@ import type { PrinterState, SpeedLevel } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
 import { EventEmitter } from 'node:events'
 import { resolveHmsEntries } from './hms.js'
+import { resolveStageLabel } from './stages.js'
 
 export interface MockBridgeOptions {
   tickIntervalMs?: number
@@ -28,6 +29,7 @@ function stepTemperature(current: number, target: number, maxStep: number): numb
 }
 
 export function createMockPrinterState(overrides?: Partial<PrinterState>): PrinterState {
+  const stageCurrent = overrides?.stageCurrent ?? 0
   return {
     connected: false,
     updatedAt: null,
@@ -45,7 +47,12 @@ export function createMockPrinterState(overrides?: Partial<PrinterState>): Print
     auxFanSpeed: 50,
     chamberFanSpeed: 40,
     speedLevel: 2,
-    stageCurrent: 0,
+    stageCurrent,
+    chamberLightOn: true,
+    jobName: '3DBenchy_PLA_18m.3mf',
+    nozzleType: 'hardened_steel',
+    nozzleDiameter: '0.4',
+    wifiSignal: '-52dBm',
     hms: [],
     ams: [
       {
@@ -81,6 +88,7 @@ export function createMockPrinterState(overrides?: Partial<PrinterState>): Print
       },
     ],
     ...overrides,
+    stageLabel: overrides?.stageLabel ?? resolveStageLabel(stageCurrent),
   }
 }
 
@@ -98,6 +106,9 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
       ? requestedInterval
       : DEFAULT_TICK_INTERVAL_MS
     this.state = structuredClone(createMockPrinterState(options.initialState))
+    this.chamberLightMode = this.state.chamberLightOn
+      ? 'on'
+      : 'off'
   }
 
   getState(): PrinterState {
@@ -141,6 +152,8 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     if (this.state.gcodeState !== 'RUNNING' && this.state.gcodeState !== 'PREPARE')
       return
     this.state.gcodeState = 'PAUSE'
+    this.state.stageCurrent = 5
+    this.state.stageLabel = resolveStageLabel(5)
     this.emitState()
   }
 
@@ -148,6 +161,8 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     if (this.state.gcodeState !== 'PAUSE')
       return
     this.state.gcodeState = 'RUNNING'
+    this.state.stageCurrent = 0
+    this.state.stageLabel = resolveStageLabel(0)
     this.emitState()
   }
 
@@ -162,11 +177,14 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     this.state.auxFanSpeed = 0
     this.state.chamberFanSpeed = 0
     this.state.stageCurrent = -1
+    this.state.stageLabel = resolveStageLabel(-1)
+    this.state.jobName = ''
     this.emitState()
   }
 
   setChamberLight(mode: 'on' | 'off'): void {
     this.chamberLightMode = mode
+    this.state.chamberLightOn = mode === 'on'
     this.emitState()
   }
 
@@ -258,6 +276,7 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
         this.state.auxFanSpeed = 0
         this.state.chamberFanSpeed = 0
         this.state.stageCurrent = -1
+        this.state.stageLabel = resolveStageLabel(-1)
       }
     }
 

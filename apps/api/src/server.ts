@@ -49,6 +49,57 @@ export interface ServerOptions {
   logger?: boolean
   readOnly?: boolean
   mock?: boolean
+  wsHeartbeatMs?: number
+}
+
+export interface ShutdownTarget {
+  on: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => unknown
+  off: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => unknown
+}
+
+export interface ShutdownOptions {
+  target?: ShutdownTarget
+  onExit?: (code: number) => void
+}
+
+const DEFAULT_WS_HEARTBEAT_MS = 30_000
+
+export function registerShutdownHandlers(
+  app: Pick<FastifyInstance, 'close'>,
+  bridge: Pick<ConnectableBridge, 'disconnect'>,
+  options: ShutdownOptions = {},
+): () => void {
+  const target = options.target ?? process
+  const onExit = options.onExit ?? ((code: number) => {
+    process.exit(code)
+  })
+  let shuttingDown = false
+
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown)
+      return
+    shuttingDown = true
+    try {
+      bridge.disconnect()
+      await app.close()
+      onExit(0)
+    }
+    catch {
+      onExit(1)
+    }
+  }
+
+  const handleSignal = (): void => {
+    void shutdown()
+  }
+
+  target.on('SIGINT', handleSignal)
+  target.on('SIGTERM', handleSignal)
+
+  return () => {
+    target.off('SIGINT', handleSignal)
+    target.off('SIGTERM', handleSignal)
+  }
 }
 
 export function createPrinterClients(env: AppEnv): { bridge: ConnectableBridge, ftps: FtpsLike } {
@@ -94,9 +145,31 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const fetchImpl = options.fetchImpl ?? fetch
   const readOnly = options.readOnly ?? false
   const mock = options.mock ?? false
+  const wsHeartbeatMs = options.wsHeartbeatMs !== undefined
+    && Number.isFinite(options.wsHeartbeatMs)
+    && options.wsHeartbeatMs > 0
+    ? options.wsHeartbeatMs
+    : DEFAULT_WS_HEARTBEAT_MS
   const sockets = new Set<WebSocket>()
+  const socketAlive = new Map<WebSocket, boolean>()
 
   await app.register(fastifyWebsocket)
+
+  const heartbeatTimer = setInterval(() => {
+    for (const socket of sockets) {
+      if (socketAlive.get(socket) === false) {
+        sockets.delete(socket)
+        socketAlive.delete(socket)
+        socket.terminate()
+        continue
+      }
+
+      socketAlive.set(socket, false)
+      if (socket.readyState === 1)
+        socket.ping()
+    }
+  }, wsHeartbeatMs)
+  heartbeatTimer.unref()
 
   const handleStateUpdate = (state: PrinterState): void => {
     const payload = JSON.stringify({ type: 'state', data: state })
@@ -108,10 +181,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   options.bridge.on('state', handleStateUpdate)
   app.addHook('onClose', async () => {
+    clearInterval(heartbeatTimer)
     options.bridge.off('state', handleStateUpdate)
     for (const socket of sockets)
       socket.close()
     sockets.clear()
+    socketAlive.clear()
   })
 
   app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
@@ -200,12 +275,24 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get('/ws', { websocket: true }, (socket) => {
     sockets.add(socket)
+    socketAlive.set(socket, true)
+
+    socket.on('pong', () => {
+      socketAlive.set(socket, true)
+    })
+
     socket.send(JSON.stringify({
       type: 'state',
       data: options.bridge.getState(),
+      meta: {
+        readOnly,
+        mock,
+      },
     }))
+
     socket.on('close', () => {
       sockets.delete(socket)
+      socketAlive.delete(socket)
     })
   })
 
@@ -249,6 +336,7 @@ async function start(): Promise<void> {
     mock: env.BAMBU_MOCK,
   })
 
+  registerShutdownHandlers(app, bridge)
   bridge.connect()
   await app.listen({ port: env.PORT, host: env.HOST })
 }
