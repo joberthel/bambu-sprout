@@ -170,4 +170,116 @@ describe('bambuBridge', () => {
       print: { command: 'gcode_line', param: 'G28\n' },
     })
   })
+
+  it('parses P2S telemetry fields including nested chamber temp, lights, job name, nozzle info, wifi, and stages', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2S001', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    // Initial defaults
+    const initial = bridge.getState()
+    expect(initial.stageCurrent).toBe(-1)
+    expect(initial.stageLabel).toBe('Idle')
+    expect(initial.chamberLightOn).toBe(false)
+    expect(initial.jobName).toBe('')
+    expect(initial.nozzleType).toBe('')
+    expect(initial.nozzleDiameter).toBe('')
+    expect(initial.wifiSignal).toBe('')
+
+    // Nested P2S device.ctc.info.temp takes precedence over chamber_temper
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        chamber_temper: 28,
+        device: {
+          ctc: {
+            info: {
+              temp: 37,
+            },
+          },
+        },
+        lights_report: [
+          { node: 'work_light', mode: 'off' },
+          { node: 'chamber_light', mode: 'on' },
+        ],
+        subtask_name: 'Gridfinity_Bin.3mf',
+        gcode_file: '/data/Metadata/plate_1.gcode',
+        nozzle_type: 'hardened_steel',
+        nozzle_diameter: '0.4',
+        wifi_signal: '-48dBm',
+        stg_cur: 1,
+      },
+    }))
+
+    let state = bridge.getState()
+    expect(state.chamberTemp).toBe(37)
+    expect(state.chamberLightOn).toBe(true)
+    expect(state.jobName).toBe('Gridfinity_Bin.3mf')
+    expect(state.nozzleType).toBe('hardened_steel')
+    expect(state.nozzleDiameter).toBe('0.4')
+    expect(state.wifiSignal).toBe('-48dBm')
+    expect(state.stageCurrent).toBe(1)
+    expect(state.stageLabel).toBe('Auto Bed Leveling')
+
+    // Falls back to chamber_temper when nested temp is absent, and gcode_file when subtask_name is blank
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        chamber_temper: '31.5',
+        device: {
+          ctc: {
+            info: {
+              temp: 'not-a-number',
+            },
+          },
+        },
+        lights_report: [
+          { node: 'chamber_light', mode: 'off' },
+        ],
+        subtask_name: '   ',
+        gcode_file: 'Benchy_Fallback.gcode',
+        nozzle_diameter: 0.6,
+        wifi_signal: -55,
+        stg_cur: 13,
+      },
+    }))
+
+    state = bridge.getState()
+    expect(state.chamberTemp).toBe(31.5)
+    expect(state.chamberLightOn).toBe(false)
+    expect(state.jobName).toBe('Benchy_Fallback.gcode')
+    expect(state.nozzleDiameter).toBe('0.6')
+    expect(state.wifiSignal).toBe('-55')
+    expect(state.stageCurrent).toBe(13)
+    expect(state.stageLabel).toBe('Homing Toolhead')
+
+    // Zero nested chamber temp is respected and partial reports preserve previous values
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        chamber_temper: 29,
+        device: {
+          ctc: {
+            info: {
+              temp: 0,
+            },
+          },
+        },
+        lights_report: [
+          { node: 'work_light', mode: 'on' },
+        ],
+        subtask_name: '',
+        gcode_file: '',
+        nozzle_type: '   ',
+        stg_cur: 99,
+      },
+    }))
+
+    state = bridge.getState()
+    expect(state.chamberTemp).toBe(0)
+    expect(state.chamberLightOn).toBe(false)
+    expect(state.jobName).toBe('Benchy_Fallback.gcode')
+    expect(state.nozzleType).toBe('hardened_steel')
+    expect(state.stageCurrent).toBe(99)
+    expect(state.stageLabel).toBe('Stage 99')
+  })
 })

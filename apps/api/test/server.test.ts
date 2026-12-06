@@ -1,11 +1,12 @@
 import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { EventEmitter } from 'node:events'
+import http from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import { parseEnv } from '../src/env.js'
 import { BambuFtpsClient } from '../src/ftps.js'
 import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
 import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
-import { buildServer, createPrinterClients } from '../src/server.js'
+import { buildServer, createPrinterClients, registerShutdownHandlers } from '../src/server.js'
 
 function createFakeBridge(): BridgeLike & EventEmitter {
   const emitter = new EventEmitter()
@@ -148,24 +149,32 @@ describe('buildServer', () => {
     await app.close()
   })
 
-  it('streams initial and updated printer state over WebSocket', async () => {
+  it('streams initial state with meta and updated printer state over WebSocket', async () => {
     const bridge = createFakeBridge()
     const ftps = createFakeFtps()
     const app = await buildServer({
       bridge,
       ftps,
       go2rtcUrl: 'http://127.0.0.1:1984',
+      readOnly: true,
+      mock: true,
     })
 
     const address = await app.listen({ port: 0, host: '127.0.0.1' })
     const wsUrl = `${address.replace('http://', 'ws://')}/ws`
 
-    const received: Array<{ type: string, data: { progressPercent: number } }> = []
+    interface WsPayload {
+      type: string
+      data: { progressPercent: number }
+      meta?: { readOnly: boolean, mock: boolean }
+    }
+
+    const received: WsPayload[] = []
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(wsUrl)
       ws.addEventListener('error', reject)
       ws.addEventListener('message', (event) => {
-        const msg = JSON.parse(String(event.data)) as { type: string, data: { progressPercent: number } }
+        const msg = JSON.parse(String(event.data)) as WsPayload
         received.push(msg)
         if (received.length === 1) {
           const nextState = bridge.getState()
@@ -180,7 +189,74 @@ describe('buildServer', () => {
     })
 
     expect(received[0]?.type).toBe('state')
+    expect(received[0]?.meta).toEqual({ readOnly: true, mock: true })
     expect(received[1]?.data.progressPercent).toBe(77)
+
+    await app.close()
+  })
+
+  it('terminates unresponsive WebSocket clients on missed heartbeat while keeping responsive clients alive', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      wsHeartbeatMs: 35,
+    })
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+    const url = new URL(address)
+    const wsUrl = `${address.replace('http://', 'ws://')}/ws`
+
+    // Healthy client responds to ping frames automatically
+    const healthyWs = new WebSocket(wsUrl)
+    await new Promise<void>((resolve, reject) => {
+      healthyWs.addEventListener('error', reject)
+      healthyWs.addEventListener('message', () => resolve(), { once: true })
+    })
+
+    // Unresponsive client upgrades to WebSocket over raw TCP and never replies to ping frames
+    const deadSocketClosed = new Promise<void>((resolve, reject) => {
+      const req = http.request({
+        host: url.hostname,
+        port: Number(url.port),
+        path: '/ws',
+        headers: {
+          'Connection': 'Upgrade',
+          'Upgrade': 'websocket',
+          'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version': '13',
+        },
+      })
+
+      req.on('error', reject)
+      req.on('upgrade', (_res, socket) => {
+        // Drain incoming frames (initial payload + ping) without ever sending a pong
+        socket.resume()
+        socket.once('close', () => resolve())
+      })
+      req.end()
+    })
+
+    await deadSocketClosed
+
+    // Wait an extra heartbeat cycle and confirm healthy client still receives live updates
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const nextUpdate = new Promise<number>((resolve, reject) => {
+      healthyWs.addEventListener('error', reject, { once: true })
+      healthyWs.addEventListener('message', (event) => {
+        const msg = JSON.parse(String(event.data)) as { data: { progressPercent: number } }
+        resolve(msg.data.progressPercent)
+      }, { once: true })
+    })
+
+    const updated = bridge.getState()
+    updated.progressPercent = 88
+    bridge.emit('state', updated)
+
+    expect(await nextUpdate).toBe(88)
+    healthyWs.close()
 
     await app.close()
   })
@@ -271,5 +347,49 @@ describe('createPrinterClients', () => {
 
     expect(bridge).toBeInstanceOf(BambuBridge)
     expect(ftps).toBeInstanceOf(BambuFtpsClient)
+  })
+})
+
+describe('registerShutdownHandlers', () => {
+  it('disconnects bridge, closes app, and exits cleanly once on SIGINT/SIGTERM', async () => {
+    const target = new EventEmitter()
+    let resolveClose!: () => void
+    const close = vi.fn(() => new Promise<void>((resolve) => {
+      resolveClose = resolve
+    }))
+    const disconnect = vi.fn()
+    const onExit = vi.fn()
+
+    const unregister = registerShutdownHandlers({ close }, { disconnect }, { target, onExit })
+
+    target.emit('SIGINT')
+    target.emit('SIGTERM') // duplicate signal while shutdown is in flight
+
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+
+    resolveClose()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(onExit).toHaveBeenCalledWith(0)
+
+    unregister()
+    expect(target.listenerCount('SIGINT')).toBe(0)
+    expect(target.listenerCount('SIGTERM')).toBe(0)
+  })
+
+  it('exits with code 1 when shutdown throws', async () => {
+    const target = new EventEmitter()
+    const close = vi.fn().mockRejectedValue(new Error('close failed'))
+    const disconnect = vi.fn()
+    const onExit = vi.fn()
+
+    const unregister = registerShutdownHandlers({ close }, { disconnect }, { target, onExit })
+    target.emit('SIGTERM')
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(onExit).toHaveBeenCalledWith(1)
+
+    unregister()
   })
 })

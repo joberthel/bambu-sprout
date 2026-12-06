@@ -17,6 +17,13 @@ describe('mockBambuBridge', () => {
     expect(state.bedTemp).toBe(60)
     expect(state.bedTargetTemp).toBe(60)
     expect(state.chamberTemp).toBe(34)
+    expect(state.stageCurrent).toBe(0)
+    expect(state.stageLabel).toBe('Printing')
+    expect(state.chamberLightOn).toBe(true)
+    expect(state.jobName).toBe('3DBenchy_PLA_18m.3mf')
+    expect(state.nozzleType).toBe('hardened_steel')
+    expect(state.nozzleDiameter).toBe('0.4')
+    expect(state.wifiSignal).toBe('-52dBm')
     expect(state.ams).toHaveLength(1)
     expect(state.ams[0]?.humidity).toBe('2')
     expect(state.ams[0]?.temp).toBe('23.1')
@@ -63,6 +70,7 @@ describe('mockBambuBridge', () => {
     expect(finished.auxFanSpeed).toBe(0)
     expect(finished.chamberFanSpeed).toBe(0)
     expect(finished.stageCurrent).toBe(-1)
+    expect(finished.stageLabel).toBe('Idle')
 
     // Subsequent tick cools temperatures down toward ambient
     vi.advanceTimersByTime(1000)
@@ -88,14 +96,20 @@ describe('mockBambuBridge', () => {
 
     bridge.pause()
     expect(bridge.getState().gcodeState).toBe('PAUSE')
+    expect(bridge.getState().stageCurrent).toBe(5)
+    expect(bridge.getState().stageLabel).toBe('M400 Pause')
 
     bridge.resume()
     expect(bridge.getState().gcodeState).toBe('RUNNING')
+    expect(bridge.getState().stageCurrent).toBe(0)
+    expect(bridge.getState().stageLabel).toBe('Printing')
 
     bridge.setChamberLight('off')
     expect(bridge.getChamberLightMode()).toBe('off')
+    expect(bridge.getState().chamberLightOn).toBe(false)
     bridge.setChamberLight('on')
     expect(bridge.getChamberLightMode()).toBe('on')
+    expect(bridge.getState().chamberLightOn).toBe(true)
 
     bridge.setSpeedLevel(4)
     expect(bridge.getState().speedLevel).toBe(4)
@@ -112,6 +126,8 @@ describe('mockBambuBridge', () => {
     expect(stopped.auxFanSpeed).toBe(0)
     expect(stopped.chamberFanSpeed).toBe(0)
     expect(stopped.stageCurrent).toBe(-1)
+    expect(stopped.stageLabel).toBe('Idle')
+    expect(stopped.jobName).toBe('')
 
     expect(states).toHaveLength(6)
   })
@@ -264,6 +280,19 @@ describe('mockBambuBridge', () => {
     bridge.setHmsAlerts([])
     expect(bridge.getState().hms).toEqual([])
     expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('syncs chamberLightMode and stageLabel from initialState overrides', () => {
+    const bridge = new MockBambuBridge({
+      initialState: {
+        chamberLightOn: false,
+        stageCurrent: 1,
+      },
+    })
+
+    expect(bridge.getChamberLightMode()).toBe('off')
+    expect(bridge.getState().chamberLightOn).toBe(false)
+    expect(bridge.getState().stageLabel).toBe('Auto Bed Leveling')
   })
 })
 
