@@ -9,6 +9,14 @@ services:
       BAMBU_IP: '${BAMBU_IP}'
       BAMBU_ACCESS_CODE: '${BAMBU_ACCESS_CODE}'
 
+  bambu-slicer:
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: apps/slicer/Dockerfile
+    container_name: bambu-slicer
+    restart: unless-stopped
+
   bambu-app:
     build:
       context: .
@@ -17,14 +25,16 @@ services:
     restart: unless-stopped
     depends_on:
       - go2rtc
+      - bambu-slicer
     environment:
       BAMBU_IP: '${BAMBU_IP}'
       BAMBU_SERIAL: '${BAMBU_SERIAL}'
       BAMBU_ACCESS_CODE: '${BAMBU_ACCESS_CODE}'
       GO2RTC_URL: 'http://go2rtc:1984'
+      SLICER_URL: 'http://bambu-slicer:3002'
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: bambu-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: bambu-tunnel
+  #   restart: unless-stopped
+  #   command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}

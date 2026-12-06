@@ -7,6 +7,7 @@ FROM base AS build
 WORKDIR /app
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml tsconfig.base.json ./
 COPY apps/api/package.json apps/api/tsconfig.json ./apps/api/
+COPY apps/slicer/package.json apps/slicer/tsconfig.json ./apps/slicer/
 COPY apps/web/package.json apps/web/tsconfig.json ./apps/web/
 RUN pnpm install --frozen-lockfile
 COPY apps ./apps
