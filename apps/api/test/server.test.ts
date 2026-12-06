@@ -3,9 +3,10 @@ import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
+import { Readable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { parseEnv } from '../src/env.js'
-import { BambuFtpsClient } from '../src/ftps.js'
+import { BambuFtpsClient, FtpsNotFoundError } from '../src/ftps.js'
 import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
 import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
 import { buildServer, createPrinterClients, registerShutdownHandlers } from '../src/server.js'
@@ -27,6 +28,7 @@ function createFakeBridge(connected = true, gcodeState: GcodeState = 'RUNNING'):
     setFanSpeed: vi.fn(),
     jog: vi.fn(),
     home: vi.fn(),
+    startPrint: vi.fn(),
     sendGcode: vi.fn(),
   })
 }
@@ -42,6 +44,9 @@ function createFakeFtps(): FtpsLike {
       },
     ]),
     listTimelapses: vi.fn().mockResolvedValue([]),
+    streamTimelapse: vi.fn().mockImplementation(async () => Readable.from([
+      Buffer.from('mp4-stream-data'),
+    ])),
   }
 }
 
@@ -686,6 +691,11 @@ describe('buildServer', () => {
       { url: '/api/printer/home' },
 
       {
+        url: '/api/printer/print',
+        payload: { filePath: '/benchy.3mf' },
+      },
+
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -710,6 +720,7 @@ describe('buildServer', () => {
     expect(bridge.setFanSpeed).not.toHaveBeenCalled()
     expect(bridge.jog).not.toHaveBeenCalled()
     expect(bridge.home).not.toHaveBeenCalled()
+    expect(bridge.startPrint).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -763,6 +774,10 @@ describe('buildServer', () => {
       },
       { url: '/api/printer/home' },
       {
+        url: '/api/printer/print',
+        payload: { filePath: '/benchy.3mf' },
+      },
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -787,6 +802,7 @@ describe('buildServer', () => {
     expect(bridge.setFanSpeed).not.toHaveBeenCalled()
     expect(bridge.jog).not.toHaveBeenCalled()
     expect(bridge.home).not.toHaveBeenCalled()
+    expect(bridge.startPrint).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -828,6 +844,10 @@ describe('buildServer', () => {
       },
       { url: '/api/printer/home' },
       {
+        url: '/api/printer/print',
+        payload: { filePath: '/benchy.3mf' },
+      },
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -852,6 +872,7 @@ describe('buildServer', () => {
     expect(bridge.setFanSpeed).not.toHaveBeenCalled()
     expect(bridge.jog).not.toHaveBeenCalled()
     expect(bridge.home).not.toHaveBeenCalled()
+    expect(bridge.startPrint).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -1195,6 +1216,243 @@ describe('buildServer', () => {
     const nonMockBridgeRes = await nonMockBridgeApp.inject({ method: 'POST', url: '/api/mock/hms' })
     expect(nonMockBridgeRes.statusCode).toBe(404)
     await nonMockBridgeApp.close()
+  })
+
+  it('validates POST /api/printer/print payloads, enforces active-job 409 lock, and forwards valid commands', async () => {
+    const lockedStates: GcodeState[] = [
+      'RUNNING',
+      'PREPARE',
+      'PAUSE',
+      'UNKNOWN',
+    ]
+    for (const state of lockedStates) {
+      const bridge = createFakeBridge(true, state)
+      const app = await buildServer({
+        bridge,
+        ftps: createFakeFtps(),
+        go2rtcUrl: 'http://127.0.0.1:1984',
+      })
+
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/print',
+        payload: { filePath: '/cache/benchy.3mf' },
+      })
+      expect(res.statusCode).toBe(409)
+      expect(res.json()).toEqual({
+        error: 'Cannot start a print while another job is active or state is unknown',
+      })
+      expect(bridge.startPrint).not.toHaveBeenCalled()
+      await app.close()
+    }
+
+    const bridge = createFakeBridge(true, 'IDLE')
+    const app = await buildServer({
+      bridge,
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    // Valid .3mf with defaults
+    const okThreeMf = await app.inject({
+      method: 'POST',
+      url: '/api/printer/print',
+      payload: { filePath: '/cache/Gridfinity.3mf' },
+    })
+    expect(okThreeMf.statusCode).toBe(200)
+    expect(okThreeMf.json()).toEqual({ ok: true })
+    expect(bridge.startPrint).toHaveBeenCalledWith({
+      filePath: '/cache/Gridfinity.3mf',
+      plateNumber: 1,
+      bedLeveling: true,
+      flowCalibration: false,
+      timelapse: false,
+      useAms: true,
+    })
+
+    // Valid .gcode with custom options
+    const okGcode = await app.inject({
+      method: 'POST',
+      url: '/api/printer/print',
+      payload: {
+        filePath: 'model/Cable_Clip.gcode',
+        plateNumber: 2,
+        bedLeveling: false,
+        flowCalibration: true,
+        timelapse: true,
+        useAms: false,
+        amsMapping: [-1, 0],
+      },
+    })
+    expect(okGcode.statusCode).toBe(200)
+    expect(bridge.startPrint).toHaveBeenLastCalledWith({
+      filePath: 'model/Cable_Clip.gcode',
+      plateNumber: 2,
+      bedLeveling: false,
+      flowCalibration: true,
+      timelapse: true,
+      useAms: false,
+      amsMapping: [-1, 0],
+    })
+
+    // Invalid payloads rejected with 400
+    const badPayloads = [
+      {},
+      { filePath: '' },
+      { filePath: '../secret.3mf' },
+      { filePath: '/cache/../../etc/passwd.3mf' },
+      { filePath: 'cache\\benchy.3mf' },
+      { filePath: '/cache/benchy.3mf?x=1' },
+      { filePath: '/cache/benchy.3mf#frag' },
+      { filePath: '/cache/benchy.3mf\nG28' },
+      { filePath: '/cache/notes.txt' },
+      { filePath: '/cache/benchy.3mf', plateNumber: 0 },
+      { filePath: '/cache/benchy.3mf', plateNumber: 33 },
+      { filePath: '/cache/benchy.3mf', plateNumber: 1.5 },
+      {
+        filePath: '/cache/benchy.3mf',
+        amsMapping: [-2],
+      },
+      {
+        filePath: '/cache/benchy.3mf',
+        amsMapping: [16],
+      },
+      {
+        filePath: '/cache/benchy.3mf',
+        amsMapping: Array.from({ length: 17 }).fill(0),
+      },
+    ]
+    for (const payload of badPayloads) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/print',
+        payload,
+      })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toEqual({ error: 'Invalid print start payload' })
+    }
+
+    await app.close()
+  })
+
+  it('streams timelapses safely, rejects traversal with 400, maps 404/502, and sanitizes /api/files errors', async () => {
+    const mp4Bytes = Buffer.from('000000186674797069736f6d', 'hex')
+    const ftps = createFakeFtps()
+    vi.mocked(ftps.streamTimelapse)
+      .mockResolvedValueOnce(Readable.from([mp4Bytes]))
+      .mockResolvedValueOnce(Readable.from([mp4Bytes]))
+      .mockRejectedValueOnce(new FtpsNotFoundError('missing.mp4'))
+      .mockRejectedValueOnce(new Error('FTPS internal ip 10.0.0.5 timeout'))
+
+    vi.mocked(ftps.listPrintFiles).mockRejectedValueOnce(new Error('FTPS internal password leak'))
+
+    const app = await buildServer({
+      bridge: createFakeBridge(true, 'IDLE'),
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    // Sanitized 502 on GET /api/files
+    const filesErr = await app.inject({ method: 'GET', url: '/api/files' })
+    expect(filesErr.statusCode).toBe(502)
+    expect(filesErr.json()).toEqual({ error: 'Failed to read files from printer storage' })
+    expect(filesErr.body).not.toContain('password')
+
+    // Valid inline timelapse stream
+    const inlineRes = await app.inject({
+      method: 'GET',
+      url: '/api/timelapses/timelapse_2026-04-01.mp4',
+    })
+    expect(inlineRes.statusCode).toBe(200)
+    expect(inlineRes.headers['content-type']).toBe('video/mp4')
+    expect(inlineRes.headers['content-disposition']).toBe('inline; filename="timelapse_2026-04-01.mp4"')
+    expect(inlineRes.headers['cache-control']).toBe('private, max-age=300')
+    expect(inlineRes.rawPayload).toEqual(mp4Bytes)
+
+    // Valid download attachment header
+    const downloadRes = await app.inject({
+      method: 'GET',
+      url: '/api/timelapses/timelapse_2026-04-01.mp4?download=1',
+    })
+    expect(downloadRes.statusCode).toBe(200)
+    expect(downloadRes.headers['content-disposition']).toBe('attachment; filename="timelapse_2026-04-01.mp4"')
+
+    // 404 when file does not exist
+    const notFoundRes = await app.inject({
+      method: 'GET',
+      url: '/api/timelapses/missing.mp4',
+    })
+    expect(notFoundRes.statusCode).toBe(404)
+    expect(notFoundRes.json()).toEqual({ error: 'Timelapse not found' })
+
+    // 502 without leaking internal error details
+    const ftpsErrRes = await app.inject({
+      method: 'GET',
+      url: '/api/timelapses/broken.mp4',
+    })
+    expect(ftpsErrRes.statusCode).toBe(502)
+    expect(ftpsErrRes.json()).toEqual({ error: 'Failed to stream timelapse from printer' })
+    expect(ftpsErrRes.body).not.toContain('10.0.0.5')
+
+    // Traversal and invalid filename rejections (never call ftps.streamTimelapse)
+    const callsBeforeInvalid = vi.mocked(ftps.streamTimelapse).mock.calls.length
+    const badUrls = [
+      '/api/timelapses/..%2Fsecret.mp4',
+      '/api/timelapses/%2e%2e.mp4',
+      '/api/timelapses/video%2emp4',
+      '/api/timelapses/.hidden.mp4',
+      '/api/timelapses/foo..bar.mp4',
+      '/api/timelapses/notes.txt',
+      '/api/timelapses/clip.MP4',
+    ]
+    for (const url of badUrls) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toEqual({ error: 'Invalid timelapse filename' })
+    }
+    expect(vi.mocked(ftps.streamTimelapse).mock.calls.length).toBe(callsBeforeInvalid)
+
+    await app.close()
+  })
+
+  it('destroys timelapse stream when HTTP client disconnects mid-download', async () => {
+    let streamDestroyed!: () => void
+    const streamDestroyedPromise = new Promise<void>((resolve) => {
+      streamDestroyed = resolve
+    })
+
+    const ftps = createFakeFtps()
+    vi.mocked(ftps.streamTimelapse).mockImplementationOnce(async () => {
+      const stream = new Readable({
+        read() {},
+        destroy(err, callback) {
+          streamDestroyed()
+          callback(err)
+        },
+      })
+      stream.push(Buffer.from('0000001866747970', 'hex'))
+      return stream
+    })
+
+    const app = await buildServer({
+      bridge: createFakeBridge(true, 'IDLE'),
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    await new Promise<void>((resolve) => {
+      const req = http.get(`${address}/api/timelapses/long_clip.mp4`, (res) => {
+        res.once('data', () => {
+          req.destroy()
+          resolve()
+        })
+      })
+      req.on('error', () => {})
+    })
+
+    await streamDestroyedPromise
+    await app.close()
   })
 })
 

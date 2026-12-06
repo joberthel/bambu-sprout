@@ -1,60 +1,152 @@
+import type { Writable } from 'node:stream'
 import type { FtpClientLike } from '../src/ftps.js'
+import { Buffer } from 'node:buffer'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
-import { BambuFtpsClient } from '../src/ftps.js'
+import {
+  BambuFtpsClient,
+  FtpsNotFoundError,
+  isFtpNotFoundError,
+  isValidTimelapseFilename,
+} from '../src/ftps.js'
+
+function createNotFoundFtpError(message = '550 No such file or directory'): Error & { code: number } {
+  return Object.assign(new Error(message), { code: 550 })
+}
+
+async function readStreamToBuffer(stream: NodeJS.ReadableStream): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks)
+}
+
+describe('isValidTimelapseFilename', () => {
+  it('accepts safe .mp4 filenames and rejects traversal, hidden, and non-mp4 names', () => {
+    expect(isValidTimelapseFilename('timelapse_2026-04-01_14-22-10.mp4')).toBe(true)
+    expect(isValidTimelapseFilename('video.01-a_B.mp4')).toBe(true)
+    expect(isValidTimelapseFilename('_clip.mp4')).toBe(true)
+
+    const invalidNames = [
+      '',
+      '.mp4',
+      '.hidden.mp4',
+      '../secret.mp4',
+      '..\\secret.mp4',
+      'foo..bar.mp4',
+      'sub/video.mp4',
+      'sub\\video.mp4',
+      'video.mp4\0.jpg',
+      '%2e%2e.mp4',
+      'notes.txt',
+      'video.MP4',
+      'video with spaces.mp4',
+      `${'a'.repeat(252)}.mp4`,
+    ]
+
+    for (const name of invalidNames)
+      expect(isValidTimelapseFilename(name)).toBe(false)
+  })
+})
+
+describe('isFtpNotFoundError', () => {
+  it('detects FtpsNotFoundError and FTP 550 errors', () => {
+    expect(isFtpNotFoundError(new FtpsNotFoundError('clip.mp4'))).toBe(true)
+    expect(isFtpNotFoundError(createNotFoundFtpError())).toBe(true)
+    expect(isFtpNotFoundError(Object.assign(new Error('530'), { code: 530 }))).toBe(false)
+    expect(isFtpNotFoundError(new Error('ECONNREFUSED'))).toBe(false)
+    expect(isFtpNotFoundError(null)).toBe(false)
+  })
+})
 
 describe('bambuFtpsClient', () => {
-  it('lists print files and timelapses over implicit FTPS and always closes connection', async () => {
+  it('scans default P2S print directories in one session, skips 550 directories, deduplicates, and closes cleanly', async () => {
     const access = vi.fn().mockResolvedValue(undefined)
-    const list = vi.fn()
-      .mockResolvedValueOnce([
-        {
-          name: 'benchy.3mf',
-          size: 1024,
-          rawModifiedAt: '2026-01-01',
-          isFile: true,
-        },
-        {
-          name: 'test.gcode',
-          size: 512,
-          rawModifiedAt: '2026-01-02',
-          isFile: true,
-        },
-        {
-          name: 'notes.txt',
-          size: 10,
-          rawModifiedAt: '2026-01-02',
-          isFile: true,
-        },
-        {
-          name: 'cache',
-          size: 0,
-          rawModifiedAt: '2026-01-02',
-          isFile: false,
-        },
-      ])
-      .mockResolvedValueOnce([
-        {
-          name: 'video_01.mp4',
-          size: 4096,
-          rawModifiedAt: '2026-01-03',
-          isFile: true,
-        },
-        {
-          name: 'thumb.jpg',
-          size: 200,
-          rawModifiedAt: '2026-01-03',
-          isFile: true,
-        },
-      ])
+    const list = vi.fn(async (dir?: string) => {
+      if (dir === '/') {
+        return [
+          {
+            name: 'benchy.3mf',
+            size: 1024,
+            rawModifiedAt: '2026-01-01',
+            isFile: true,
+          },
+          {
+            name: 'notes.txt',
+            size: 10,
+            rawModifiedAt: '2026-01-02',
+            isFile: true,
+          },
+          {
+            name: 'cache',
+            size: 0,
+            rawModifiedAt: '2026-01-02',
+            isFile: false,
+          },
+        ]
+      }
+      if (dir === '/cache') {
+        return [
+          {
+            name: 'gridfinity.3mf',
+            size: 2048,
+            rawModifiedAt: '2026-01-03',
+            isFile: true,
+          },
+          {
+            name: 'gridfinity.3mf',
+            size: 2048,
+            rawModifiedAt: '2026-01-03',
+            isFile: true,
+          },
+          {
+            name: 'test.gcode',
+            size: 512,
+            rawModifiedAt: '2026-01-04',
+            isFile: true,
+          },
+        ]
+      }
+      if (dir === '/model')
+        throw createNotFoundFtpError('550 Failed to open /model')
+      if (dir === '/timelapse') {
+        return [
+          {
+            name: 'video_01.mp4',
+            size: 4096,
+            rawModifiedAt: '2026-01-05',
+            isFile: true,
+          },
+          {
+            name: '.hidden.mp4',
+            size: 100,
+            rawModifiedAt: '2026-01-05',
+            isFile: true,
+          },
+          {
+            name: 'thumb.jpg',
+            size: 200,
+            rawModifiedAt: '2026-01-05',
+            isFile: true,
+          },
+        ]
+      }
+      return []
+    })
+    const downloadTo = vi.fn().mockResolvedValue(undefined)
     const close = vi.fn()
 
-    const fakeClient: FtpClientLike = { access, list, close }
+    const fakeClient: FtpClientLike = { access, list, downloadTo, close }
     const ftps = new BambuFtpsClient(
       { ip: '192.168.1.50', accessCode: '12345678' },
       () => fakeClient,
     )
 
     const prints = await ftps.listPrintFiles()
+    expect(access).toHaveBeenCalledTimes(1)
     expect(access).toHaveBeenCalledWith({
       host: '192.168.1.50',
       port: 990,
@@ -63,6 +155,7 @@ describe('bambuFtpsClient', () => {
       secure: 'implicit',
       secureOptions: { rejectUnauthorized: false },
     })
+    expect(list.mock.calls.map(call => call[0])).toEqual(['/', '/cache', '/model'])
     expect(prints).toEqual([
       {
         name: 'benchy.3mf',
@@ -71,12 +164,21 @@ describe('bambuFtpsClient', () => {
         modifiedAt: '2026-01-01',
       },
       {
+        name: 'gridfinity.3mf',
+        path: '/cache/gridfinity.3mf',
+        size: 2048,
+        modifiedAt: '2026-01-03',
+      },
+      {
         name: 'test.gcode',
-        path: '/test.gcode',
+        path: '/cache/test.gcode',
         size: 512,
-        modifiedAt: '2026-01-02',
+        modifiedAt: '2026-01-04',
       },
     ])
+
+    const singleDir = await ftps.listPrintFiles('cache/')
+    expect(singleDir).toHaveLength(2)
 
     const timelapses = await ftps.listTimelapses()
     expect(timelapses).toEqual([
@@ -84,9 +186,210 @@ describe('bambuFtpsClient', () => {
         name: 'video_01.mp4',
         path: '/timelapse/video_01.mp4',
         size: 4096,
-        modifiedAt: '2026-01-03',
+        modifiedAt: '2026-01-05',
       },
     ])
-    expect(close).toHaveBeenCalledTimes(2)
+    expect(close).toHaveBeenCalledTimes(3)
+  })
+
+  it('returns empty array when /timelapse does not exist (550) and rethrows non-550 errors', async () => {
+    const list = vi.fn()
+      .mockRejectedValueOnce(createNotFoundFtpError())
+      .mockRejectedValueOnce(new Error('ECONNRESET'))
+      .mockRejectedValueOnce(new Error('530 Login incorrect'))
+    const close = vi.fn()
+
+    const ftps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list,
+        downloadTo: vi.fn().mockResolvedValue(undefined),
+        close,
+      }),
+    )
+
+    expect(await ftps.listTimelapses()).toEqual([])
+    await expect(ftps.listTimelapses()).rejects.toThrow('ECONNRESET')
+    await expect(ftps.listPrintFiles('/')).rejects.toThrow('530 Login incorrect')
+    expect(close).toHaveBeenCalledTimes(3)
+  })
+
+  it('serializes concurrent FTPS operations so sessions never overlap and recovers after errors', async () => {
+    let activeSessions = 0
+    let maxConcurrentSessions = 0
+    const events: string[] = []
+
+    let releaseFirstList!: () => void
+    const firstListGate = new Promise<void>((resolve) => {
+      releaseFirstList = resolve
+    })
+
+    let sessionIndex = 0
+    const ftps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => {
+        sessionIndex += 1
+        const id = sessionIndex
+        return {
+          access: vi.fn(async () => {
+            activeSessions += 1
+            maxConcurrentSessions = Math.max(maxConcurrentSessions, activeSessions)
+            events.push(`open:${id}`)
+          }),
+          list: vi.fn(async (dir?: string) => {
+            events.push(`list:${id}:${dir}`)
+            if (id === 1)
+              await firstListGate
+            if (id === 2)
+              throw new Error('transient network failure')
+            return [
+              {
+                name: 'clip.mp4',
+                size: 512,
+                rawModifiedAt: '2026-04-01',
+                isFile: true,
+              },
+            ]
+          }),
+          downloadTo: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn(() => {
+            activeSessions -= 1
+            events.push(`close:${id}`)
+          }),
+        }
+      },
+    )
+
+    const p1 = ftps.listPrintFiles('/')
+    const p2 = ftps.listTimelapses('/timelapse')
+    const p3 = ftps.listTimelapses('/timelapse')
+
+    // Wait a tick and confirm only session 1 has opened
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(events).toEqual(['open:1', 'list:1:/'])
+    expect(maxConcurrentSessions).toBe(1)
+
+    releaseFirstList()
+    const [res1, res2, res3] = await Promise.allSettled([p1, p2, p3])
+
+    expect(res1.status).toBe('fulfilled')
+    expect(res2.status).toBe('rejected')
+    expect(res3.status).toBe('fulfilled')
+    if (res3.status === 'fulfilled')
+      expect(res3.value[0]?.name).toBe('clip.mp4')
+
+    expect(maxConcurrentSessions).toBe(1)
+    expect(events).toEqual([
+      'open:1',
+      'list:1:/',
+      'close:1',
+      'open:2',
+      'list:2:/timelapse',
+      'close:2',
+      'open:3',
+      'list:3:/timelapse',
+      'close:3',
+    ])
+  })
+
+  it('downloads and streams timelapses safely, mapping 550 to FtpsNotFoundError and aborting on client close', async () => {
+    const payload = Buffer.from('000000186674797069736f6d', 'hex')
+    const downloadCalls: string[] = []
+    const close = vi.fn()
+
+    const ftps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn(async (destination: Writable, remotePath: string) => {
+          downloadCalls.push(remotePath)
+          if (remotePath.endsWith('missing.mp4'))
+            throw createNotFoundFtpError()
+          if (remotePath.endsWith('network_err.mp4'))
+            throw new Error('ECONNRESET')
+          if (remotePath.endsWith('empty.mp4')) {
+            destination.end()
+            return
+          }
+          destination.write(payload)
+          destination.end()
+        }),
+        close,
+      }),
+    )
+
+    // Invalid filenames rejected before opening FTPS
+    await expect(ftps.downloadTimelapse('../secret.mp4', new PassThrough())).rejects.toThrow('Invalid timelapse filename')
+    await expect(ftps.streamTimelapse('../secret.mp4')).rejects.toThrow('Invalid timelapse filename')
+    expect(downloadCalls).toEqual([])
+
+    // downloadTimelapse happy path + 550 + generic error
+    const dest = new PassThrough()
+    await ftps.downloadTimelapse('clip.mp4', dest)
+    expect(await readStreamToBuffer(dest)).toEqual(payload)
+    await expect(ftps.downloadTimelapse('missing.mp4', new PassThrough())).rejects.toBeInstanceOf(FtpsNotFoundError)
+    await expect(ftps.downloadTimelapse('network_err.mp4', new PassThrough())).rejects.toThrow('ECONNRESET')
+
+    // streamTimelapse happy path, 0-byte file, 550 not found, and generic failure
+    const stream = await ftps.streamTimelapse('clip.mp4')
+    expect(await readStreamToBuffer(stream)).toEqual(payload)
+
+    const emptyStream = await ftps.streamTimelapse('empty.mp4')
+    expect((await readStreamToBuffer(emptyStream)).length).toBe(0)
+
+    await expect(ftps.streamTimelapse('missing.mp4')).rejects.toBeInstanceOf(FtpsNotFoundError)
+    await expect(ftps.streamTimelapse('network_err.mp4')).rejects.toThrow('ECONNRESET')
+    expect(downloadCalls[0]).toBe('/timelapse/clip.mp4')
+    expect(close).toHaveBeenCalledTimes(7)
+  })
+
+  it('aborts FTPS client when consumer destroys timelapse stream mid-transfer and propagates mid-stream errors', async () => {
+    // Case 1: Consumer destroys stream while transfer is still open
+    let abortDownload!: () => void
+    const closeSpy = vi.fn(() => {
+      abortDownload?.()
+    })
+
+    const abortFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn((destination: Writable) => new Promise<void>((_resolve, reject) => {
+          destination.write(Buffer.from('chunk-1'))
+          abortDownload = () => reject(new Error('Client closed'))
+        })),
+        close: closeSpy,
+      }),
+    )
+
+    const activeStream = await abortFtps.streamTimelapse('long.mp4')
+    activeStream.destroy()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(closeSpy).toHaveBeenCalled()
+
+    // Case 2: Mid-stream FTPS failure after initial bytes were emitted
+    let failMidStream!: () => void
+    const midStreamFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn((destination: Writable) => new Promise<void>((_resolve, reject) => {
+          destination.write(Buffer.from('first-chunk'))
+          failMidStream = () => reject(new Error('data socket dropped'))
+        })),
+        close: vi.fn(),
+      }),
+    )
+
+    const failingStream = await midStreamFtps.streamTimelapse('drop.mp4')
+    const streamError = new Promise<Error>((resolve) => {
+      failingStream.once('error', resolve)
+    })
+    failMidStream()
+    expect((await streamError).message).toBe('data socket dropped')
   })
 })

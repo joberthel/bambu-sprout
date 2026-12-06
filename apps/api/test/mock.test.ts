@@ -1,4 +1,6 @@
+import { Buffer } from 'node:buffer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { FtpsNotFoundError } from '../src/ftps.js'
 import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
 
 describe('mockBambuBridge', () => {
@@ -384,10 +386,67 @@ describe('mockBambuBridge', () => {
 
     expect(listener).toHaveBeenCalledTimes(13)
   })
+
+  it('transitions to PREPARE on startPrint, advances to RUNNING on tick, and rejects invalid paths', () => {
+    vi.useFakeTimers()
+    const bridge = new MockBambuBridge({
+      tickIntervalMs: 1000,
+      initialState: {
+        gcodeState: 'IDLE',
+        jobName: '',
+        progressPercent: 0,
+        layerNum: 0,
+        remainingMinutes: 0,
+      },
+    })
+    const listener = vi.fn()
+    bridge.on('state', listener)
+    bridge.connect()
+
+    expect(bridge.getLastStartPrint()).toBeNull()
+    expect(() => bridge.startPrint({ filePath: '../bad.3mf' })).toThrow('Invalid print file path')
+
+    bridge.startPrint({
+      filePath: '/cache/Gridfinity_2x3_Bin.3mf',
+      plateNumber: 2,
+      bedLeveling: true,
+      flowCalibration: true,
+      timelapse: true,
+      useAms: true,
+      amsMapping: [1],
+    })
+
+    const preparing = bridge.getState()
+    expect(preparing.gcodeState).toBe('PREPARE')
+    expect(preparing.jobName).toBe('Gridfinity_2x3_Bin.3mf')
+    expect(preparing.progressPercent).toBe(0)
+    expect(preparing.layerNum).toBe(0)
+    expect(preparing.remainingMinutes).toBe(45)
+    expect(preparing.stageCurrent).toBe(1)
+    expect(preparing.stageLabel).toBe('Auto Bed Leveling')
+    expect(bridge.getLastStartPrint()).toMatchObject({
+      filePath: 'cache/Gridfinity_2x3_Bin.3mf',
+      plateNumber: 2,
+      flowCalibration: true,
+      timelapse: true,
+      amsMapping: [1],
+    })
+
+    vi.advanceTimersByTime(1000)
+    const running = bridge.getState()
+    expect(running.gcodeState).toBe('RUNNING')
+    expect(running.stageCurrent).toBe(0)
+    expect(running.stageLabel).toBe('Printing')
+
+    vi.advanceTimersByTime(1000)
+    expect(bridge.getState().progressPercent).toBe(1)
+
+    bridge.disconnect()
+  })
 })
 
 describe('mockFtpsClient', () => {
-  it('returns sample print files and timelapses with normalized paths', async () => {
+  it('returns sample print files, supports directory filters, and streams sample timelapses', async () => {
     const ftps = new MockFtpsClient()
 
     const prints = await ftps.listPrintFiles()
@@ -399,9 +458,26 @@ describe('mockFtpsClient', () => {
     const cachedPrints = await ftps.listPrintFiles('/cache')
     expect(cachedPrints[0]?.path).toBe(`/cache/${cachedPrints[0]?.name}`)
 
+    const onlyModelPrints = await ftps.listPrintFiles(['/model'])
+    expect(onlyModelPrints.every(file => file.path.startsWith('/model/'))).toBe(true)
+
     const timelapses = await ftps.listTimelapses()
     expect(timelapses.length).toBeGreaterThanOrEqual(1)
     expect(timelapses.every(file => file.name.endsWith('.mp4'))).toBe(true)
     expect(timelapses[0]?.path).toBe(`/timelapse/${timelapses[0]?.name}`)
+
+    const stream = await ftps.streamTimelapse(timelapses[0]!.name)
+    const chunks: Buffer[] = []
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk))
+    }
+    const bytes = Buffer.concat(chunks)
+    expect(bytes.length).toBeGreaterThan(8)
+    expect(bytes.subarray(4, 8).toString('ascii')).toBe('ftyp')
+
+    await expect(ftps.streamTimelapse('../secret.mp4')).rejects.toThrow('Invalid timelapse filename')
+    await expect(ftps.streamTimelapse('nonexistent.mp4')).rejects.toBeInstanceOf(FtpsNotFoundError)
   })
 })

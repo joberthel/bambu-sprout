@@ -2,7 +2,7 @@ import type { IClientOptions, MqttClient } from 'mqtt'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { BambuBridge } from '../src/mqtt.js'
+import { BambuBridge, normalizePrintFilePath } from '../src/mqtt.js'
 
 class FakeMqttClient extends EventEmitter {
   subscribe = vi.fn()
@@ -854,5 +854,111 @@ describe('bambuBridge', () => {
       },
     ])
     expect(state.externalSpool?.trayType).toBe('PLA')
+  })
+
+  it('validates and normalizes print file paths and publishes Bambu project_file commands', () => {
+    expect(normalizePrintFilePath('/cache/3DBenchy.3mf')).toBe('cache/3DBenchy.3mf')
+    expect(normalizePrintFilePath('model/Part_1.gcode')).toBe('model/Part_1.gcode')
+    expect(normalizePrintFilePath('/My Model.3MF')).toBe('My Model.3MF')
+
+    const badPaths = [
+      '',
+      '   ',
+      '/',
+      '/cache/',
+      '/../secret.3mf',
+      'cache/../secret.3mf',
+      'cache/foo..bar.3mf',
+      '/cache/.hidden.3mf',
+      'cache\\benchy.3mf',
+      '/cache//benchy.3mf',
+      '/cache/benchy.3mf?foo=bar',
+      '/cache/benchy.3mf#plate1',
+      '/cache/benchy.3mf\nG28',
+      '/cache/benchy.3mf\0.txt',
+      '/cache/%2e%2e/benchy.3mf',
+      '/cache/notes.txt',
+      `${'a'.repeat(510)}.3mf`,
+    ]
+    for (const path of badPaths)
+      expect(normalizePrintFilePath(path)).toBeNull()
+
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2SPRINT1', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    bridge.connect()
+
+    // Default .3mf options
+    bridge.startPrint({ filePath: '/cache/Gridfinity_Bin.3mf' })
+    // Custom .3mf options with explicit plate, calibration, timelapse, and AMS mapping
+    bridge.startPrint({
+      filePath: 'model/MultiPlate.3mf',
+      plateNumber: 3,
+      bedLeveling: false,
+      flowCalibration: true,
+      timelapse: true,
+      useAms: true,
+      amsMapping: [2, 0],
+    })
+    // Raw .gcode with AMS disabled
+    bridge.startPrint({
+      filePath: '/Cable_Clip.gcode',
+      useAms: false,
+    })
+
+    expect(() => bridge.startPrint({ filePath: '../bad.3mf' })).toThrow('Invalid print file path')
+
+    const payloads = fakeClient.publish.mock.calls.map(call => JSON.parse(String(call[1])) as { print: Record<string, unknown> })
+    expect(payloads[0]).toEqual({
+      print: {
+        sequence_id: '1',
+        command: 'project_file',
+        param: 'Metadata/plate_1.gcode',
+        subtask_name: 'Gridfinity_Bin.3mf',
+        url: 'ftp://cache/Gridfinity_Bin.3mf',
+        bed_leveling: true,
+        flow_cali: false,
+        vibration_cali: true,
+        layer_inspect: false,
+        timelapse: false,
+        use_ams: true,
+        ams_mapping: [0],
+      },
+    })
+    expect(payloads[1]).toEqual({
+      print: {
+        sequence_id: '2',
+        command: 'project_file',
+        param: 'Metadata/plate_3.gcode',
+        subtask_name: 'MultiPlate.3mf',
+        url: 'ftp://model/MultiPlate.3mf',
+        bed_leveling: false,
+        flow_cali: true,
+        vibration_cali: true,
+        layer_inspect: false,
+        timelapse: true,
+        use_ams: true,
+        ams_mapping: [2, 0],
+      },
+    })
+    expect(payloads[2]).toEqual({
+      print: {
+        sequence_id: '3',
+        command: 'project_file',
+        param: 'Cable_Clip.gcode',
+        subtask_name: 'Cable_Clip.gcode',
+        url: 'ftp://Cable_Clip.gcode',
+        bed_leveling: true,
+        flow_cali: false,
+        vibration_cali: true,
+        layer_inspect: false,
+        timelapse: false,
+        use_ams: false,
+        ams_mapping: [],
+      },
+    })
   })
 })
