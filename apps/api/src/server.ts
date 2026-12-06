@@ -407,6 +407,18 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     })
   })
 
+  if (mock && options.bridge instanceof MockBambuBridge) {
+    const mockBridge = options.bridge
+    app.post('/api/mock/hms', async () => {
+      const active = mockBridge.toggleSampleHmsAlert()
+      return {
+        ok: true,
+        active,
+        hms: mockBridge.getState().hms,
+      }
+    })
+  }
+
   app.get('/api/files', async () => {
     const [prints, timelapses] = await Promise.all([
       options.ftps.listPrintFiles(),

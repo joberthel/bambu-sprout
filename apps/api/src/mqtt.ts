@@ -1,6 +1,6 @@
 import type { IClientOptions, MqttClient } from 'mqtt'
 import type { Buffer } from 'node:buffer'
-import type { HmsRawEntry, HmsResolvedEntry } from './hms.js'
+import type { HmsResolvedEntry } from './hms.js'
 import { EventEmitter } from 'node:events'
 import mqtt from 'mqtt'
 import { resolveHmsEntries } from './hms.js'
@@ -121,7 +121,7 @@ interface RawPrintReport {
   big_fan2_speed?: string | number
   spd_lvl?: number
   stg_cur?: number | string
-  hms?: HmsRawEntry[]
+  hms?: unknown[]
   ams?: {
     ams?: Array<{
       id: string

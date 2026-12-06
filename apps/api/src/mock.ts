@@ -14,6 +14,11 @@ export interface MockBridgeOptions {
 const DEFAULT_TICK_INTERVAL_MS = 3000
 const AMBIENT_TEMP = 25
 
+const SAMPLE_HMS_ALERTS: readonly HmsRawEntry[] = [
+  { attr: 0x03000200, code: 0x00010001 },
+  { attr: 0x07002000, code: 0x00020004 },
+]
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
@@ -293,9 +298,17 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     this.emitState()
   }
 
-  setHmsAlerts(entries: HmsRawEntry[]): void {
+  setHmsAlerts(entries: readonly HmsRawEntry[]): void {
     this.state.hms = resolveHmsEntries(entries)
     this.emitState()
+  }
+
+  toggleSampleHmsAlert(): boolean {
+    const active = this.state.hms.length === 0
+    this.setHmsAlerts(active
+      ? SAMPLE_HMS_ALERTS
+      : [])
+    return active
   }
 
   private tick(): void {
