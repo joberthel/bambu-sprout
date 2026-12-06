@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/joberthel/bambu-sprout/compare/v1.0.0...v1.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **docker:** install corepack explicitly, removed from Node 25 ([8dfb5ed](https://github.com/joberthel/bambu-sprout/commit/8dfb5ed2a9190a728a204d99525d3737b7c6b1b3))
+
 ## 1.0.0 (2026-12-06)
 
 
