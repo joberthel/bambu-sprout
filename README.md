@@ -6,8 +6,8 @@ Open-source, cloud-independent remote dashboard (PWA) for **Bambu Lab P2S** (and
 
 Bambu Sprout runs as a single-origin gateway so remote access can be protected by one Cloudflare Zero Trust Access policy:
 
-- **`apps/api`**: Fastify backend serving the built Vue 3 PWA (`/`), live WebSocket telemetry (`/ws`), Zod-validated control and unified Printer Storage endpoints covering **Internal Memory (Port 6000)** & **USB Stick (FTPS Port 990)** (`/api/...`), and proxying the `go2rtc` fMP4 live stream (`/api/camera/stream.mp4`) and snapshots (`/api/camera/snapshot.jpg`).
-- **`apps/web`**: Mobile-first, installable Vue 3 + Tailwind CSS v4 + shadcn-vue PWA with live telemetry, fMP4 camera feed, job controls, XY/Z jog & temperature/fan drawer, HMS alert banner, AMS 2 Pro panel, and Printer Storage (Internal Memory & USB Stick) file & timelapse browser.
+- **`apps/api`**: Fastify backend serving the built Vue 3 PWA (`/`), live WebSocket telemetry (`/ws`), Zod-validated control and unified Printer Storage endpoints covering **Internal Storage (Port 6000)** & **USB Stick (FTPS Port 990)** (`/api/...`), and proxying the `go2rtc` fMP4 live stream (`/api/camera/stream.mp4`) and snapshots (`/api/camera/snapshot.jpg`).
+- **`apps/web`**: Mobile-first, installable Vue 3 + Tailwind CSS v4 + shadcn-vue PWA with live telemetry, fMP4 camera feed, job controls, XY/Z jog & temperature/fan drawer, HMS alert banner, AMS 2 Pro panel, and Printer Storage (Internal Storage & USB Stick) file & timelapse browser.
 - **`go2rtc`** & **`cloudflared`**: Deployed alongside `bambu-app` via `docker-compose.yml` on a private Docker bridge network for RTSPS-to-fMP4 camera remuxing and Zero Trust remote access without exposing ports on your LAN.
 
 ## Printer Prerequisites (Bambu Lab P2S)
@@ -32,7 +32,7 @@ pnpm install
 
 ### 1. Mock Simulator Mode (`BAMBU_MOCK=true`)
 
-Develop and test the full dashboard without a physical printer. Runs a simulated P2S + AMS 2 Pro bridge (with storage capacity telemetry and a UI button to toggle sample HMS alerts) and a mock unified storage server covering Internal Memory & USB Stick files/timelapses:
+Develop and test the full dashboard without a physical printer. Runs a simulated P2S + AMS 2 Pro bridge (with storage capacity telemetry and a UI button to toggle sample HMS alerts) and a mock unified storage server covering Internal Storage & USB Stick files/timelapses:
 
 ```bash
 BAMBU_MOCK=true pnpm dev
@@ -42,7 +42,7 @@ Printer credentials (`BAMBU_IP`, `BAMBU_SERIAL`, `BAMBU_ACCESS_CODE`) are not re
 
 ### 2. Live Read-Only Mode (`BAMBU_READ_ONLY=true`)
 
-Connect to your real P2S for live MQTT telemetry, AMS 2 Pro status, Internal Memory (Port 6000) & USB Stick (FTPS Port 990) file listings, and camera streaming while blocking all mutating `/api/printer/*` endpoints with `403 Forbidden`:
+Connect to your real P2S for live MQTT telemetry, AMS 2 Pro status, Internal Storage (Port 6000) & USB Stick (FTPS Port 990) file listings, and camera streaming while blocking all mutating `/api/printer/*` endpoints with `403 Forbidden`:
 
 ```bash
 cp .env.example .env
