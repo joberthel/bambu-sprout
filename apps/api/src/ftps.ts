@@ -21,8 +21,6 @@ export interface PrinterFile {
   storage: StorageSource
 }
 
-export type SdCardFile = PrinterFile
-
 export interface FtpClientLike {
   access: (options: AccessOptions) => Promise<unknown>
   list: (path?: string) => Promise<Pick<FileInfo, 'name' | 'size' | 'rawModifiedAt' | 'isFile'>[]>

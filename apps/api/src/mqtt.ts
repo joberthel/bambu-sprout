@@ -861,7 +861,7 @@ export class BambuBridge extends EventEmitter {
 
     // Bambu LAN project_file selects storage via URL scheme:
     // - USB / FTPS volume: ftp:///<relativePath>
-    // - Internal memory: file:///userdata/... for explicit printer paths or brtc://emmc/<name> for cache names
+    // - Internal Storage: file:///userdata/... for explicit printer paths or brtc://emmc/<name> for cache names
     // For .3mf archives, param targets the sliced plate inside the archive; for raw .gcode, param is the file path.
     this.publishCommand({
       print: {

@@ -168,13 +168,13 @@ describe('hms', () => {
         expectedSeverity: 'info',
         match: /build plate inspection/i,
       },
-      // MQTT / SD card / storage
+      // MQTT / Internal Storage
       {
         attr: 0x05000100,
         code: 0x00020001,
         expectedId: '0500-0100-0002-0001',
         expectedSeverity: 'warning',
-        match: /microsd/i,
+        match: /internal storage/i,
       },
       {
         attr: 0x05000500,

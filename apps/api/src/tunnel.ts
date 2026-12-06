@@ -53,6 +53,7 @@ const DEFAULT_TUNNEL_TIMEOUT_MS = 15_000
 const DEFAULT_STREAM_STALL_TIMEOUT_MS = 15_000
 const FRAME_HEADER_BYTES = 16
 const MAX_FRAME_PAYLOAD_BYTES = 16 * 1024 * 1024
+const MAX_LIST_INFO_FRAMES = 1000
 const PRINT_FILE_PATTERN = /\.(?:3mf|gcode)$/i
 const CLIENT_VERSION = '02.03.00.00'
 
@@ -410,16 +411,41 @@ class TunnelSession {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<ParsedTunnelBody & { json: Record<string, unknown> }> {
+    return this.readMatchingCtrlJson(
+      json => json.cmdtype === cmdtype && json.sequence === sequence,
+      timeoutMs,
+      signal,
+    )
+  }
+
+  async readMatchingCtrlSetup(
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ParsedTunnelBody & { json: Record<string, unknown> }> {
+    return this.readMatchingCtrlJson(
+      json => json.mtype === MTYPE_CTRL_SETUP,
+      timeoutMs,
+      signal,
+    )
+  }
+
+  private async readMatchingCtrlJson(
+    predicate: (json: Record<string, unknown>) => boolean,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<ParsedTunnelBody & { json: Record<string, unknown> }> {
     const deadline = Date.now() + timeoutMs
     while (true) {
       const remaining = deadline - Date.now()
       if (remaining <= 0)
         throw new Error('Tunnel RPC timed out waiting for matching response')
       const frame = await this.readFrame(remaining, signal)
+      if (frame.magic !== MAGIC_CTRL_RES)
+        continue
       const parsed = splitTunnelBody(frame.body)
       if (!parsed.json)
         continue
-      if (parsed.json.cmdtype === cmdtype && parsed.json.sequence === sequence) {
+      if (predicate(parsed.json)) {
         return {
           json: parsed.json,
           binary: parsed.binary,
@@ -429,6 +455,8 @@ class TunnelSession {
   }
 
   close(): void {
+    this.rxBuffer = Buffer.alloc(0)
+    this.readyFrames.length = 0
     if (this.closed)
       return
     this.closed = true
@@ -546,34 +574,9 @@ export class BambuTunnelClient {
 
   async listPrintFiles(): Promise<PrinterFile[]> {
     return this.withSession(async (session) => {
-      const sequence = session.nextCmdSeq()
-      session.sendCtrlJson({
-        mtype: MTYPE_CTRL_JSON,
-        cmdtype: CMD_LIST_INFO,
-        sequence,
-        req: {
-          type: 'model',
-          api_version: 2,
-          notify: 'DETAIL',
-          storage: 'internal',
-        },
-      })
-
-      const { json } = await session.readMatchingCtrlFrame(
-        CMD_LIST_INFO,
-        sequence,
-        this.config.timeoutMs,
-      )
-      if (json.result === RESULT_STORAGE_UNAVAILABLE)
-        return []
-      if (json.result !== RESULT_OK && json.result !== RESULT_CONTINUE)
-        throw new Error(`Tunnel listPrintFiles failed (result=${String(json.result)})`)
-
-      const reply = isRecord(json.reply)
-        ? json.reply
-        : {}
+      const entries = await this.listInfoEntries(session, 'model', 'listPrintFiles')
       const filesByPath = new Map<string, PrinterFile>()
-      for (const entry of parseListInfoEntries(reply)) {
+      for (const entry of entries) {
         if (!PRINT_FILE_PATTERN.test(entry.name))
           continue
         if (!filesByPath.has(entry.path)) {
@@ -591,19 +594,36 @@ export class BambuTunnelClient {
 
   async listTimelapses(): Promise<PrinterFile[]> {
     return this.withSession(async (session) => {
-      const sequence = session.nextCmdSeq()
-      session.sendCtrlJson({
-        mtype: MTYPE_CTRL_JSON,
-        cmdtype: CMD_LIST_INFO,
-        sequence,
-        req: {
-          type: 'timelapse',
-          api_version: 2,
-          notify: 'DETAIL',
-          storage: 'internal',
-        },
-      })
+      const entries = await this.listInfoEntries(session, 'timelapse', 'listTimelapses')
+      return entries
+        .filter(entry => isValidTimelapseFilename(entry.name))
+        .map(entry => ({
+          ...entry,
+          storage: 'internal' as const,
+        }))
+    })
+  }
 
+  private async listInfoEntries(
+    session: TunnelSession,
+    type: 'model' | 'timelapse',
+    operationName: string,
+  ): Promise<Array<{ name: string, path: string, size: number, modifiedAt: string }>> {
+    const sequence = session.nextCmdSeq()
+    session.sendCtrlJson({
+      mtype: MTYPE_CTRL_JSON,
+      cmdtype: CMD_LIST_INFO,
+      sequence,
+      req: {
+        type,
+        api_version: 2,
+        notify: 'DETAIL',
+        storage: 'internal',
+      },
+    })
+
+    const entries: Array<{ name: string, path: string, size: number, modifiedAt: string }> = []
+    for (let frameCount = 0; frameCount < MAX_LIST_INFO_FRAMES; frameCount += 1) {
       const { json } = await session.readMatchingCtrlFrame(
         CMD_LIST_INFO,
         sequence,
@@ -612,18 +632,18 @@ export class BambuTunnelClient {
       if (json.result === RESULT_STORAGE_UNAVAILABLE)
         return []
       if (json.result !== RESULT_OK && json.result !== RESULT_CONTINUE)
-        throw new Error(`Tunnel listTimelapses failed (result=${String(json.result)})`)
+        throw new Error(`Tunnel ${operationName} failed (result=${String(json.result)})`)
 
       const reply = isRecord(json.reply)
         ? json.reply
         : {}
-      return parseListInfoEntries(reply)
-        .filter(entry => isValidTimelapseFilename(entry.name))
-        .map(entry => ({
-          ...entry,
-          storage: 'internal' as const,
-        }))
-    })
+      entries.push(...parseListInfoEntries(reply))
+
+      if (json.result === RESULT_OK)
+        return entries
+    }
+
+    throw new Error(`Tunnel ${operationName} exceeded maximum frame limit`)
   }
 
   async streamTimelapse(
@@ -939,9 +959,8 @@ export class BambuTunnelClient {
           ver: CLIENT_VERSION,
         },
       })
-      const setupAck = await session.readFrame(this.config.timeoutMs, signal)
-      const { json: setupJson } = splitTunnelBody(setupAck.body)
-      if (!setupJson || setupJson.mtype !== MTYPE_CTRL_SETUP || setupJson.result !== RESULT_OK)
+      const { json: setupJson } = await session.readMatchingCtrlSetup(this.config.timeoutMs, signal)
+      if (setupJson.result !== RESULT_OK)
         throw new Error('Tunnel CTRL setup failed')
 
       return session

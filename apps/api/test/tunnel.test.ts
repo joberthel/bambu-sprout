@@ -721,4 +721,254 @@ describe('bambuTunnelClient', () => {
 
     await expect(tunnel.listPrintFiles()).rejects.toThrow()
   })
+
+  it('accumulates multi-frame LIST_INFO responses across RESULT_CONTINUE until RESULT_OK and guards against unbounded frames', async () => {
+    let infiniteContinue = false
+    const tunnel = new BambuTunnelClient(
+      { ip: '192.168.1.50', accessCode: '12345678', timeoutMs: 2000 },
+      async () => new FakeTunnelSocket(createHandshakeResponder((json, socket) => {
+        if (json.cmdtype !== CMD_LIST_INFO)
+          return
+        const seq = Number(json.sequence)
+        const req = json.req as { type: string }
+
+        if (infiniteContinue) {
+          for (let i = 0; i < 1000; i += 1) {
+            socket.sendServerJson({
+              mtype: MTYPE_CTRL_JSON,
+              cmdtype: CMD_LIST_INFO,
+              sequence: seq,
+              result: RESULT_CONTINUE,
+              reply: { file_lists: [] },
+            })
+          }
+          return
+        }
+
+        if (req.type === 'model') {
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_LIST_INFO,
+            sequence: seq,
+            result: RESULT_CONTINUE,
+            reply: {
+              file_lists: [
+                {
+                  name: 'Part1.gcode.3mf',
+                  path: '/userdata/model/Part1.gcode.3mf',
+                  size: 1000,
+                  time: 1_773_297_494,
+                },
+                {
+                  name: 'Shared.gcode.3mf',
+                  path: '/userdata/model/Shared.gcode.3mf',
+                  size: 2000,
+                  time: 1_773_297_494,
+                },
+              ],
+            },
+          })
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_LIST_INFO,
+            sequence: seq,
+            result: RESULT_CONTINUE,
+            reply: {
+              file_lists: [
+                {
+                  name: 'Shared.gcode.3mf',
+                  path: '/userdata/model/Shared.gcode.3mf',
+                  size: 2000,
+                  time: 1_773_297_494,
+                },
+              ],
+            },
+          })
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_LIST_INFO,
+            sequence: seq,
+            result: RESULT_OK,
+            reply: {
+              file_lists: [
+                {
+                  name: 'Part2.gcode',
+                  path: '/userdata/model/Part2.gcode',
+                  size: 3000,
+                  time: 1_773_297_500,
+                },
+              ],
+            },
+          })
+          return
+        }
+
+        if (req.type === 'timelapse') {
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_LIST_INFO,
+            sequence: seq,
+            result: RESULT_CONTINUE,
+            reply: {
+              file_lists: [
+                {
+                  name: 'clip_1.mp4',
+                  path: '/userdata/media/timelapse/clip_1.mp4',
+                  size: 4000,
+                  time: 1_796_427_676,
+                },
+              ],
+            },
+          })
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_LIST_INFO,
+            sequence: seq,
+            result: RESULT_OK,
+            reply: {
+              file_lists: [
+                {
+                  name: 'clip_2.mp4',
+                  path: '/userdata/media/timelapse/clip_2.mp4',
+                  size: 5000,
+                  time: 1_796_427_700,
+                },
+              ],
+            },
+          })
+        }
+      })),
+    )
+
+    const prints = await tunnel.listPrintFiles()
+    expect(prints.map(p => p.name)).toEqual([
+      'Part1.gcode.3mf',
+      'Shared.gcode.3mf',
+      'Part2.gcode',
+    ])
+
+    const timelapses = await tunnel.listTimelapses()
+    expect(timelapses.map(t => t.name)).toEqual([
+      'clip_1.mp4',
+      'clip_2.mp4',
+    ])
+
+    infiniteContinue = true
+    await expect(tunnel.listPrintFiles()).rejects.toThrow('exceeded maximum frame limit')
+  })
+
+  it('ignores unexpected non-control magic frames and unsolicited control frames before setup and command replies', async () => {
+    const tunnel = new BambuTunnelClient(
+      { ip: '192.168.1.50', accessCode: '12345678', timeoutMs: 2000 },
+      async () => new FakeTunnelSocket((frame, socket) => {
+        if (frame.magic === MAGIC_LOGIN_REQ) {
+          socket.sendServerFrame(MAGIC_LOGIN_RES, Buffer.alloc(4, 0), frame.seq)
+          return
+        }
+        if (frame.magic !== MAGIC_CTRL_REQ)
+          return
+        const { json } = splitTunnelBody(frame.body)
+        if (!json)
+          return
+
+        if (json.mtype === MTYPE_CTRL_SETUP) {
+          // Unexpected non-control magic frame even carrying setup-like JSON must be skipped
+          socket.sendServerFrame(
+            0x0004013F,
+            Buffer.from(JSON.stringify({ mtype: MTYPE_CTRL_SETUP, sequence: 0, result: 2 }), 'utf8'),
+            frame.seq,
+          )
+          // Non-JSON control frame must also be skipped cleanly
+          socket.sendServerFrame(MAGIC_CTRL_RES, Buffer.from('not-json', 'utf8'), frame.seq)
+          // Unsolicited control frame before setup ack must also be skipped
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: 0x0100,
+            sequence: 999,
+            result: 0,
+            reply: {},
+          })
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_SETUP,
+            sequence: 0,
+            result: RESULT_OK,
+            reply: {},
+          }, undefined, frame.seq)
+          return
+        }
+
+        if (json.cmdtype === CMD_REQUEST_MEDIA_ABILITY) {
+          const seq = Number(json.sequence)
+          // Spoofed/non-control magic frame with matching cmdtype & sequence must be ignored
+          socket.sendServerFrame(
+            0x0004013F,
+            Buffer.from(JSON.stringify({
+              mtype: MTYPE_CTRL_JSON,
+              cmdtype: CMD_REQUEST_MEDIA_ABILITY,
+              sequence: seq,
+              result: 2,
+            }), 'utf8'),
+          )
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_REQUEST_MEDIA_ABILITY,
+            sequence: seq,
+            result: RESULT_OK,
+            reply: {
+              storage: ['emmc'],
+              upload_storage: ['emmc'],
+            },
+          })
+        }
+      }),
+    )
+
+    await expect(tunnel.getMediaAbility()).resolves.toEqual({
+      storage: ['emmc'],
+      uploadStorage: ['emmc'],
+    })
+  })
+
+  it('guards against unhandled error events when socket fails right after first chunk before caller attaches listener', async () => {
+    const uncaughtSpy = vi.fn()
+    process.on('uncaughtException', uncaughtSpy)
+
+    try {
+      const immediateFailTunnel = new BambuTunnelClient(
+        { ip: '192.168.1.50', accessCode: '12345678', timeoutMs: 2000 },
+        async () => new FakeTunnelSocket(createHandshakeResponder((json, socket) => {
+          if (json.cmdtype !== CMD_FILE_DOWNLOAD)
+            return
+          const seq = Number(json.sequence)
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_FILE_DOWNLOAD,
+            sequence: seq,
+            result: RESULT_CONTINUE,
+            reply: { offset: 0, size: 13 },
+          }, Buffer.from('initial-chunk'))
+          process.nextTick(() => {
+            socket.emit('error', new Error('immediate mid-stream failure'))
+          })
+        })),
+      )
+
+      // Case 1: Caller attaches error listener after a macrotask delay and still receives the deferred error
+      const stream = await immediateFailTunnel.streamTimelapse('race.mp4')
+      await new Promise(resolve => setTimeout(resolve, 15))
+      const deferredError = await new Promise<Error>((resolve) => {
+        stream.once('error', resolve)
+      })
+      expect(deferredError.message).toBe('immediate mid-stream failure')
+
+      // Case 2: Caller never attaches an error listener at all — must not crash process
+      const unlistenedStream = await immediateFailTunnel.streamTimelapse('unlistened.mp4')
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(unlistenedStream.destroyed).toBe(true)
+      expect(uncaughtSpy).not.toHaveBeenCalled()
+    }
+    finally {
+      process.off('uncaughtException', uncaughtSpy)
+    }
+  })
 })

@@ -1021,7 +1021,7 @@ describe('bambuBridge', () => {
       usb: { available: false, freeKb: 0, totalKb: 0 },
     })
 
-    // Full P2S report with internal memory available and no USB stick inserted
+    // Full P2S report with internal storage available and no USB stick inserted
     bridge.handleReportMessage(JSON.stringify({
       print: {
         sdcard: false,

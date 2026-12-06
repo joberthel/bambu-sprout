@@ -137,14 +137,14 @@ export const HMS_CATALOG: Record<string, { severity: HmsSeverity, message: strin
     message: 'Chamber door opened; close door to maintain stable chamber temperature.',
   },
 
-  // MQTT, MicroSD card & storage alerts
+  // MQTT & Internal Storage alerts
   '0500-0100-0002-0001': {
     severity: 'warning',
-    message: 'MicroSD card not detected or read/write error occurred.',
+    message: 'Internal Storage not detected or read/write error occurred.',
   },
   '0500-0100-0002-0002': {
     severity: 'warning',
-    message: 'MicroSD card storage is nearly full; free space for prints and timelapses.',
+    message: 'Internal Storage is nearly full; free space for prints and timelapses.',
   },
   '0500-0400-0002-0001': {
     severity: 'warning',
