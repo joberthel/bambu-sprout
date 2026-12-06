@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ComponentPublicInstance } from 'vue'
 import type { TabItem } from '@/components/ui/Tabs.vue'
 import {
   AlertCircle,
@@ -61,6 +62,7 @@ const FEEDBACK_DISMISS_MS = 6_000
 const baseId = useId()
 const searchInputId = `${baseId}-search`
 const plateInputId = `${baseId}-plate`
+const plateErrorId = `${baseId}-plate-error`
 
 const activeTab = ref<ActiveTab>('prints')
 const searchQuery = ref('')
@@ -69,11 +71,12 @@ const timelapses = ref<SdCardFile[]>([])
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const previewFilename = ref<string | null>(null)
+const previewVideoEl = ref<HTMLVideoElement | null>(null)
 
 // Remote print modal state
 const selectedPrintFile = ref<SdCardFile | null>(null)
 const printDrawerOpen = ref(false)
-const plateNumber = ref(1)
+const plateNumber = ref<string | number>('1')
 const bedLeveling = ref(true)
 const flowCalibration = ref(false)
 const recordTimelapse = ref(false)
@@ -114,6 +117,26 @@ const printDisabledReason = computed(() => {
 const isSelectedThreeMf = computed(() =>
   selectedPrintFile.value !== null && /\.3mf$/i.test(selectedPrintFile.value.name),
 )
+
+function parsePlateNumber(raw: string | number): number | null {
+  const trimmed = String(raw).trim()
+  if (!/^\d+$/.test(trimmed))
+    return null
+  const parsed = Number.parseInt(trimmed, 10)
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 32)
+    return null
+  return parsed
+}
+
+const parsedPlateNumber = computed(() => parsePlateNumber(plateNumber.value))
+
+const plateValidationError = computed(() => {
+  if (!isSelectedThreeMf.value)
+    return null
+  return parsedPlateNumber.value === null
+    ? 'Enter a whole build plate number between 1 and 32.'
+    : null
+})
 
 const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase())
 
@@ -177,7 +200,23 @@ function timelapseDownloadUrl(filename: string): string {
   return `/api/timelapses/${encodeURIComponent(filename)}?download=1`
 }
 
+function setPreviewVideoRef(el: Element | ComponentPublicInstance | null): void {
+  previewVideoEl.value = el instanceof HTMLVideoElement
+    ? el
+    : null
+}
+
+function teardownPreviewVideo(): void {
+  const video = previewVideoEl.value
+  if (!video)
+    return
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+}
+
 function togglePreview(filename: string): void {
+  teardownPreviewVideo()
   previewFilename.value = previewFilename.value === filename
     ? null
     : filename
@@ -231,6 +270,7 @@ async function refresh(): Promise<void> {
       previewFilename.value
       && !timelapses.value.some(file => file.name === previewFilename.value)
     ) {
+      teardownPreviewVideo()
       previewFilename.value = null
     }
   }
@@ -250,8 +290,10 @@ async function refresh(): Promise<void> {
 }
 
 function openPrintModal(file: SdCardFile): void {
+  if (!canStartPrint.value)
+    return
   selectedPrintFile.value = file
-  plateNumber.value = 1
+  plateNumber.value = '1'
   bedLeveling.value = true
   flowCalibration.value = false
   recordTimelapse.value = false
@@ -269,9 +311,11 @@ function closePrintModal(): void {
 
 function handleTabChange(value: string): void {
   if (value === 'prints' || value === 'timelapses') {
-    activeTab.value = value
-    if (value !== 'timelapses')
+    if (value !== 'timelapses') {
+      teardownPreviewVideo()
       previewFilename.value = null
+    }
+    activeTab.value = value
   }
 }
 
@@ -280,8 +324,15 @@ async function submitStartPrint(): Promise<void> {
   if (!file || startingPrint.value || !canStartPrint.value)
     return
 
-  const sanitizedPlate = Math.max(1, Math.min(32, Math.round(Number(plateNumber.value) || 1)))
-  plateNumber.value = sanitizedPlate
+  let validatedPlate = 1
+  if (isSelectedThreeMf.value) {
+    const parsedPlate = parsePlateNumber(plateNumber.value)
+    if (parsedPlate === null) {
+      printError.value = 'Enter a whole build plate number between 1 and 32.'
+      return
+    }
+    validatedPlate = parsedPlate
+  }
 
   printAbortController?.abort()
   const controller = new AbortController()
@@ -298,7 +349,7 @@ async function submitStartPrint(): Promise<void> {
       },
       body: JSON.stringify({
         filePath: file.path,
-        plateNumber: isSelectedThreeMf.value ? sanitizedPlate : 1,
+        plateNumber: validatedPlate,
         bedLeveling: bedLeveling.value,
         flowCalibration: flowCalibration.value,
         timelapse: recordTimelapse.value,
@@ -330,6 +381,28 @@ async function submitStartPrint(): Promise<void> {
   }
 }
 
+watch(canStartPrint, (allowed) => {
+  if (!allowed && printDrawerOpen.value && !startingPrint.value) {
+    printDrawerOpen.value = false
+    printError.value = null
+  }
+})
+
+watch(plateNumber, () => {
+  if (printError.value)
+    printError.value = null
+})
+
+watch(filteredTimelapses, (visibleFiles) => {
+  if (
+    previewFilename.value
+    && !visibleFiles.some(file => file.name === previewFilename.value)
+  ) {
+    teardownPreviewVideo()
+    previewFilename.value = null
+  }
+})
+
 watch(
   () => props.hasAms,
   (nextHasAms) => {
@@ -341,6 +414,7 @@ watch(
 onMounted(refresh)
 
 onBeforeUnmount(() => {
+  teardownPreviewVideo()
   listAbortController?.abort()
   printAbortController?.abort()
   if (successTimer)
@@ -492,6 +566,7 @@ onBeforeUnmount(() => {
             size="sm"
             variant="default"
             :disabled="!canStartPrint"
+            :aria-label="`Print ${file.name}`"
             :title="canStartPrint ? `Print ${file.name}` : printDisabledReason"
             class="h-8 shrink-0 gap-1 px-2.5 text-xs"
             @click="openPrintModal(file)"
@@ -551,6 +626,8 @@ onBeforeUnmount(() => {
               <Button
                 size="sm"
                 :variant="previewFilename === file.name ? 'default' : 'secondary'"
+                :aria-expanded="previewFilename === file.name"
+                :aria-label="previewFilename === file.name ? `Hide preview for ${file.name}` : `Preview ${file.name}`"
                 class="h-8 gap-1 px-2.5 text-xs"
                 @click="togglePreview(file.name)"
               >
@@ -575,10 +652,12 @@ onBeforeUnmount(() => {
             class="overflow-hidden rounded-xl border border-zinc-800 bg-black"
           >
             <video
+              :ref="setPreviewVideoRef"
               controls
               playsinline
               preload="metadata"
               :src="timelapsePreviewUrl(file.name)"
+              :aria-label="`Timelapse preview: ${file.name}`"
               class="aspect-video w-full bg-black"
             />
           </div>
@@ -593,7 +672,12 @@ onBeforeUnmount(() => {
       :description="selectedPrintFile ? selectedPrintFile.name : undefined"
       @update:open="(next) => { if (!next) closePrintModal() }"
     >
-      <div v-if="selectedPrintFile" class="space-y-4">
+      <form
+        v-if="selectedPrintFile"
+        novalidate
+        class="space-y-4"
+        @submit.prevent="submitStartPrint"
+      >
         <div class="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/60 px-3 py-2.5 text-xs">
           <Badge variant="outline" class="px-2 py-0.5 text-[11px]">
             <Folder class="h-3 w-3" />
@@ -604,24 +688,40 @@ onBeforeUnmount(() => {
           </span>
         </div>
 
-        <div v-if="isSelectedThreeMf" class="flex items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2.5">
-          <div>
-            <label :for="plateInputId" class="text-xs font-medium text-zinc-200">
-              Build Plate
-            </label>
-            <p class="text-[11px] text-zinc-500">
-              Plate index inside the .3mf project (1–32)
-            </p>
+        <div v-if="isSelectedThreeMf" class="space-y-1.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2.5">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <label :for="plateInputId" class="text-xs font-medium text-zinc-200">
+                Build Plate
+              </label>
+              <p class="text-[11px] text-zinc-500">
+                Plate index inside the .3mf project (1–32)
+              </p>
+            </div>
+            <input
+              :id="plateInputId"
+              v-model="plateNumber"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max="32"
+              step="1"
+              :aria-invalid="plateValidationError ? 'true' : undefined"
+              :aria-describedby="plateValidationError ? plateErrorId : undefined"
+              class="h-9 w-20 rounded-lg border bg-zinc-950 px-2.5 text-center text-xs font-semibold tabular-nums text-zinc-100 focus:outline-none focus:ring-2"
+              :class="plateValidationError
+                ? 'border-rose-500/70 focus:border-rose-500 focus:ring-rose-500/30'
+                : 'border-zinc-700 focus:border-emerald-500 focus:ring-emerald-500/30'"
+            >
           </div>
-          <input
-            :id="plateInputId"
-            v-model.number="plateNumber"
-            type="number"
-            min="1"
-            max="32"
-            step="1"
-            class="h-9 w-20 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-center text-xs font-semibold tabular-nums text-zinc-100 focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+          <p
+            v-if="plateValidationError"
+            :id="plateErrorId"
+            role="alert"
+            class="text-[11px] text-rose-300"
           >
+            {{ plateValidationError }}
+          </p>
         </div>
 
         <div class="space-y-2">
@@ -695,16 +795,16 @@ onBeforeUnmount(() => {
             Cancel
           </Button>
           <Button
+            type="submit"
             variant="default"
             class="h-10 w-full gap-1.5 sm:w-auto"
-            :disabled="startingPrint || !canStartPrint"
-            @click="submitStartPrint"
+            :disabled="startingPrint || !canStartPrint || Boolean(plateValidationError)"
           >
             <Play class="h-3.5 w-3.5" />
             <span>{{ startingPrint ? 'Starting...' : 'Start Print' }}</span>
           </Button>
         </div>
-      </div>
+      </form>
     </Drawer>
   </Card>
 </template>
