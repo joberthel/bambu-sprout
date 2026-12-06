@@ -1,8 +1,11 @@
 import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { createInitialPrinterState } from '../src/mqtt.js'
-import { buildServer } from '../src/server.js'
+import { parseEnv } from '../src/env.js'
+import { BambuFtpsClient } from '../src/ftps.js'
+import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
+import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
+import { buildServer, createPrinterClients } from '../src/server.js'
 
 function createFakeBridge(): BridgeLike & EventEmitter {
   const emitter = new EventEmitter()
@@ -47,7 +50,12 @@ describe('buildServer', () => {
 
     const health = await app.inject({ method: 'GET', url: '/api/health' })
     expect(health.statusCode).toBe(200)
-    expect(health.json()).toEqual({ status: 'ok', printerConnected: true })
+    expect(health.json()).toEqual({
+      status: 'ok',
+      printerConnected: true,
+      readOnly: false,
+      mock: false,
+    })
 
     const state = await app.inject({ method: 'GET', url: '/api/printer/state' })
     expect(state.statusCode).toBe(200)
@@ -175,5 +183,93 @@ describe('buildServer', () => {
     expect(received[1]?.data.progressPercent).toBe(77)
 
     await app.close()
+  })
+
+  it('blocks all mutating printer endpoints with 403 when readOnly is true and exposes flags in health', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      readOnly: true,
+      mock: true,
+    })
+
+    const health = await app.inject({ method: 'GET', url: '/api/health' })
+    expect(health.statusCode).toBe(200)
+    expect(health.json()).toEqual({
+      status: 'ok',
+      printerConnected: true,
+      readOnly: true,
+      mock: true,
+    })
+
+    // Read-only routes still work
+    expect((await app.inject({ method: 'GET', url: '/api/printer/state' })).statusCode).toBe(200)
+    expect((await app.inject({ method: 'GET', url: '/api/files' })).statusCode).toBe(200)
+
+    const mutations = [
+      { url: '/api/printer/pause' },
+      { url: '/api/printer/resume' },
+      { url: '/api/printer/stop' },
+
+      {
+        url: '/api/printer/light',
+        payload: { mode: 'on' },
+      },
+
+      {
+        url: '/api/printer/speed',
+        payload: { level: 3 },
+      },
+
+      {
+        url: '/api/printer/gcode',
+        payload: { gcode: 'G28' },
+      },
+    ]
+
+    for (const req of mutations) {
+      const res = await app.inject({
+        method: 'POST',
+        url: req.url,
+        payload: req.payload,
+      })
+      expect(res.statusCode).toBe(403)
+      expect(res.json()).toEqual({ error: 'Printer is in read-only mode' })
+    }
+
+    expect(bridge.pause).not.toHaveBeenCalled()
+    expect(bridge.resume).not.toHaveBeenCalled()
+    expect(bridge.stop).not.toHaveBeenCalled()
+    expect(bridge.setChamberLight).not.toHaveBeenCalled()
+    expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.sendGcode).not.toHaveBeenCalled()
+
+    await app.close()
+  })
+})
+
+describe('createPrinterClients', () => {
+  it('selects MockBambuBridge and MockFtpsClient when BAMBU_MOCK is true', () => {
+    const env = parseEnv({ BAMBU_MOCK: 'true' })
+    const { bridge, ftps } = createPrinterClients(env)
+
+    expect(bridge).toBeInstanceOf(MockBambuBridge)
+    expect(ftps).toBeInstanceOf(MockFtpsClient)
+  })
+
+  it('selects real BambuBridge and BambuFtpsClient when BAMBU_MOCK is false', () => {
+    const env = parseEnv({
+      BAMBU_MOCK: 'false',
+      BAMBU_IP: '192.168.1.50',
+      BAMBU_SERIAL: '01P00A123456789',
+      BAMBU_ACCESS_CODE: '12345678',
+    })
+    const { bridge, ftps } = createPrinterClients(env)
+
+    expect(bridge).toBeInstanceOf(BambuBridge)
+    expect(ftps).toBeInstanceOf(BambuFtpsClient)
   })
 })
