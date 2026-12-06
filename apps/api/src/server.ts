@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
 import type { SdCardFile } from './ftps.js'
-import type { PrinterState, SpeedLevel } from './mqtt.js'
+import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, TemperatureTarget } from './mqtt.js'
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -28,6 +28,10 @@ export interface BridgeLike {
   stop: () => void
   setChamberLight: (mode: 'on' | 'off') => void
   setSpeedLevel: (level: SpeedLevel) => void
+  setTemperature: (target: TemperatureTarget, celsius: number) => void
+  setFanSpeed: (fan: FanTarget, percent: number) => void
+  jog: (axis: JogAxis, distance: number, feedrate?: number) => void
+  home: () => void
   sendGcode: (param: string) => void
 }
 
@@ -151,6 +155,39 @@ const speedBodySchema = z.object({
 const gcodeBodySchema = z.object({
   gcode: z.string().min(1).max(2048),
 })
+
+const temperatureBodySchema = z.discriminatedUnion('target', [
+  z.object({
+    target: z.literal('nozzle'),
+    celsius: z.number().int().min(0).max(300),
+  }),
+  z.object({
+    target: z.literal('bed'),
+    celsius: z.number().int().min(0).max(110),
+  }),
+])
+
+const fanBodySchema = z.object({
+  fan: z.enum(['part', 'aux', 'chamber']),
+  percent: z.number().int().min(0).max(100),
+})
+
+const jogBodySchema = z.object({
+  axis: z.enum(['X', 'Y', 'Z']),
+  distance: z.number().finite().min(-50).max(50).refine(value => value !== 0),
+  feedrate: z.number().int().min(60).max(6000).optional(),
+})
+
+const AXIS_LOCKED_STATES: ReadonlySet<GcodeState> = new Set([
+  'RUNNING',
+  'PREPARE',
+  'PAUSE',
+  'UNKNOWN',
+])
+
+function isAxisMoveBlocked(gcodeState: GcodeState): boolean {
+  return AXIS_LOCKED_STATES.has(gcodeState)
+}
 
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false })
@@ -301,6 +338,48 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     return runPrinterCommand(reply, () => {
       options.bridge.setSpeedLevel(parsed.data.level)
+    })
+  })
+
+  app.post('/api/printer/temperature', async (request, reply) => {
+    const parsed = temperatureBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid temperature payload' })
+
+    return runPrinterCommand(reply, () => {
+      options.bridge.setTemperature(parsed.data.target, parsed.data.celsius)
+    })
+  })
+
+  app.post('/api/printer/fan', async (request, reply) => {
+    const parsed = fanBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid fan payload' })
+
+    return runPrinterCommand(reply, () => {
+      options.bridge.setFanSpeed(parsed.data.fan, parsed.data.percent)
+    })
+  })
+
+  app.post('/api/printer/jog', async (request, reply) => {
+    const parsed = jogBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid jog payload' })
+
+    if (isAxisMoveBlocked(options.bridge.getState().gcodeState))
+      return reply.code(409).send({ error: 'Cannot move axes while printer is active or state is unknown' })
+
+    return runPrinterCommand(reply, () => {
+      options.bridge.jog(parsed.data.axis, parsed.data.distance, parsed.data.feedrate)
+    })
+  })
+
+  app.post('/api/printer/home', async (_request, reply) => {
+    if (isAxisMoveBlocked(options.bridge.getState().gcodeState))
+      return reply.code(409).send({ error: 'Cannot move axes while printer is active or state is unknown' })
+
+    return runPrinterCommand(reply, () => {
+      options.bridge.home()
     })
   })
 

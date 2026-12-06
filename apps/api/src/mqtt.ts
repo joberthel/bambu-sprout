@@ -8,6 +8,28 @@ import { resolveStageLabel } from './stages.js'
 
 export type GcodeState = 'IDLE' | 'PREPARE' | 'RUNNING' | 'PAUSE' | 'FINISH' | 'FAILED' | 'UNKNOWN'
 export type SpeedLevel = 1 | 2 | 3 | 4
+export type TemperatureTarget = 'nozzle' | 'bed'
+export type FanTarget = 'part' | 'aux' | 'chamber'
+export type JogAxis = 'X' | 'Y' | 'Z'
+
+const DEFAULT_JOG_FEEDRATE: Record<JogAxis, number> = {
+  X: 3000,
+  Y: 3000,
+  Z: 600,
+}
+
+const FAN_GCODE_INDEX: Record<FanTarget, number> = {
+  part: 1,
+  aux: 2,
+  chamber: 3,
+}
+
+function formatGcodeNumber(value: number): string {
+  const rounded = Math.round(value * 1000) / 1000
+  return Object.is(rounded, -0)
+    ? '0'
+    : String(rounded)
+}
 
 export interface AmsTrayState {
   id: string
@@ -429,6 +451,31 @@ export class BambuBridge extends EventEmitter {
         param: String(level),
       },
     })
+  }
+
+  setTemperature(target: TemperatureTarget, celsius: number): void {
+    const command = target === 'nozzle'
+      ? 'M104'
+      : 'M140'
+    const temp = Math.round(celsius)
+    this.sendGcode(`${command} S${temp}\n`)
+  }
+
+  setFanSpeed(fan: FanTarget, percent: number): void {
+    const clampedPercent = Math.max(0, Math.min(100, percent))
+    const pwm = Math.round((clampedPercent / 100) * 255)
+    const fanIndex = FAN_GCODE_INDEX[fan]
+    this.sendGcode(`M106 P${fanIndex} S${pwm}\n`)
+  }
+
+  jog(axis: JogAxis, distance: number, feedrate?: number): void {
+    const resolvedFeedrate = Math.round(feedrate ?? DEFAULT_JOG_FEEDRATE[axis])
+    const formattedDistance = formatGcodeNumber(distance)
+    this.sendGcode(`G91\nG1 ${axis}${formattedDistance} F${resolvedFeedrate}\nG90\n`)
+  }
+
+  home(): void {
+    this.sendGcode('G28\n')
   }
 
   sendGcode(param: string): void {

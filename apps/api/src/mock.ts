@@ -1,6 +1,6 @@
 import type { SdCardFile } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
-import type { PrinterState, SpeedLevel } from './mqtt.js'
+import type { FanTarget, JogAxis, PrinterState, SpeedLevel, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
 import { EventEmitter } from 'node:events'
 import { resolveHmsEntries } from './hms.js'
@@ -190,6 +190,55 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
 
   setSpeedLevel(level: SpeedLevel): void {
     this.state.speedLevel = level
+    this.emitState()
+  }
+
+  setTemperature(target: TemperatureTarget, celsius: number): void {
+    if (target === 'nozzle') {
+      const temp = clamp(Math.round(celsius), 0, 300)
+      this.state.nozzleTargetTemp = temp
+      this.lastGcode = `M104 S${temp}\n`
+    }
+    else {
+      const temp = clamp(Math.round(celsius), 0, 110)
+      this.state.bedTargetTemp = temp
+      this.lastGcode = `M140 S${temp}\n`
+    }
+    this.emitState()
+  }
+
+  setFanSpeed(fan: FanTarget, percent: number): void {
+    const clamped = clamp(Math.round(percent), 0, 100)
+    const pwm = Math.round((clamped / 100) * 255)
+    if (fan === 'part') {
+      this.state.coolingFanSpeed = clamped
+      this.lastGcode = `M106 P1 S${pwm}\n`
+    }
+    else if (fan === 'aux') {
+      this.state.auxFanSpeed = clamped
+      this.lastGcode = `M106 P2 S${pwm}\n`
+    }
+    else {
+      this.state.chamberFanSpeed = clamped
+      this.lastGcode = `M106 P3 S${pwm}\n`
+    }
+    this.emitState()
+  }
+
+  jog(axis: JogAxis, distance: number, feedrate?: number): void {
+    const resolvedFeedrate = Math.round(feedrate ?? (axis === 'Z'
+      ? 600
+      : 3000))
+    const roundedDistance = Math.round(distance * 1000) / 1000
+    const formattedDistance = Object.is(roundedDistance, -0)
+      ? '0'
+      : String(roundedDistance)
+    this.lastGcode = `G91\nG1 ${axis}${formattedDistance} F${resolvedFeedrate}\nG90\n`
+    this.emitState()
+  }
+
+  home(): void {
+    this.lastGcode = 'G28\n'
     this.emitState()
   }
 
