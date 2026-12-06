@@ -131,14 +131,15 @@ const progressBarClass = computed(() => {
         </span>
 
         <span
-          class="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-zinc-300"
+          class="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 transition-opacity"
+          :class="wsConnected ? 'text-zinc-300' : 'text-zinc-500 opacity-70'"
         >
           <span
             class="h-2 w-2 rounded-full"
-            :class="telemetry.connected ? 'bg-emerald-400' : 'bg-zinc-600'"
+            :class="wsConnected && telemetry.connected ? 'bg-emerald-400' : 'bg-zinc-600'"
           />
           <span>
-            Printer: {{ telemetry.connected ? 'Connected' : 'Offline' }}
+            Printer: {{ !wsConnected ? 'Unknown' : telemetry.connected ? 'Connected' : 'Offline' }}
           </span>
         </span>
       </div>
@@ -172,6 +173,7 @@ const progressBarClass = computed(() => {
         <div
           class="h-2 w-full overflow-hidden rounded-full bg-zinc-800"
           role="progressbar"
+          aria-label="Print progress"
           :aria-valuenow="clampedProgress"
           aria-valuemin="0"
           aria-valuemax="100"
@@ -267,7 +269,7 @@ const progressBarClass = computed(() => {
     <Card class="p-3">
       <div
         class="grid gap-2 text-center"
-        :class="telemetry.wifiSignal ? 'grid-cols-4' : 'grid-cols-3'"
+        :class="telemetry.wifiSignal ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'"
       >
         <div class="rounded-lg border border-zinc-800/70 bg-zinc-950/50 px-2 py-2">
           <p class="flex items-center justify-center gap-1 text-[11px] text-zinc-400">

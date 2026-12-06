@@ -126,14 +126,18 @@ export function usePrinterWs() {
   }
 
   async function fetchServerMeta(): Promise<void> {
+    if (disposed)
+      return
     healthAbortController = new AbortController()
     try {
       const response = await fetch('/api/health', {
         signal: healthAbortController.signal,
       })
-      if (!response.ok)
+      if (disposed || !response.ok)
         return
       const data = await response.json() as HealthResponse
+      if (disposed)
+        return
       if (typeof data.readOnly === 'boolean' && typeof data.mock === 'boolean') {
         serverMeta.value = {
           readOnly: data.readOnly,
@@ -185,8 +189,12 @@ export function usePrinterWs() {
         return
       try {
         const message = JSON.parse(String(event.data)) as WsStateMessage
-        if (message.type === 'state' && message.data)
-          telemetry.value = message.data
+        if (message.type === 'state' && message.data) {
+          telemetry.value = {
+            ...initialTelemetry,
+            ...message.data,
+          }
+        }
         applyMeta(message.meta)
       }
       catch {
