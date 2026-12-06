@@ -39,14 +39,22 @@ function formatGcodeNumber(value: number): string {
 export interface AmsTrayState {
   id: string
   trayType?: string
+  traySubBrands?: string
   trayColor?: string
+  cols?: string[]
   remain?: number
+  nozzleTempMin?: number
+  nozzleTempMax?: number
+  dryingTemp?: number
+  dryingTime?: number
 }
 
 export interface AmsUnitState {
   id: string
-  humidity?: string
-  temp?: string
+  humidity?: number
+  humidityRaw?: number
+  temp?: number
+  dryTimeMinutes?: number
   trays: AmsTrayState[]
 }
 
@@ -76,6 +84,8 @@ export interface PrinterState {
   wifiSignal: string
   hms: HmsResolvedEntry[]
   ams: AmsUnitState[]
+  activeTrayId: string | null
+  externalSpool: AmsTrayState | null
 }
 
 export interface BambuBridgeConfig {
@@ -122,19 +132,9 @@ interface RawPrintReport {
   spd_lvl?: number
   stg_cur?: number | string
   hms?: unknown[]
-  ams?: {
-    ams?: Array<{
-      id: string
-      humidity?: string
-      temp?: string
-      tray?: Array<{
-        id: string
-        tray_type?: string
-        tray_color?: string
-        remain?: number
-      }>
-    }>
-  }
+  ams?: unknown
+  vir_slot?: unknown
+  vt_tray?: unknown
 }
 
 export function createInitialPrinterState(): PrinterState {
@@ -164,10 +164,16 @@ export function createInitialPrinterState(): PrinterState {
     wifiSignal: '',
     hms: [],
     ams: [],
+    activeTrayId: null,
+    externalSpool: null,
   }
 }
 
-function parseFiniteNumber(raw: number | string | undefined): number | undefined {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseFiniteNumber(raw: unknown): number | undefined {
   if (typeof raw === 'number' && Number.isFinite(raw))
     return raw
   if (typeof raw === 'string' && raw.trim().length > 0) {
@@ -176,6 +182,205 @@ function parseFiniteNumber(raw: number | string | undefined): number | undefined
       return parsed
   }
   return undefined
+}
+
+function parseOptionalTrimmedString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string')
+    return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0
+    ? trimmed
+    : undefined
+}
+
+function parseOptionalId(raw: unknown): string | undefined {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed.length > 0
+      ? trimmed
+      : undefined
+  }
+  if (typeof raw === 'number' && Number.isFinite(raw))
+    return String(raw)
+  return undefined
+}
+
+function parseOptionalNonNegativeNumber(raw: unknown): number | undefined {
+  const parsed = parseFiniteNumber(raw)
+  if (parsed === undefined || parsed < 0)
+    return undefined
+  return parsed
+}
+
+function parseOptionalRemain(raw: unknown): number | undefined {
+  const parsed = parseFiniteNumber(raw)
+  if (parsed === undefined || parsed < 0)
+    return undefined
+  return Math.min(100, Math.round(parsed))
+}
+
+function parseOptionalCols(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw))
+    return undefined
+  const cols = raw
+    .map(item => parseOptionalTrimmedString(item))
+    .filter((item): item is string => item !== undefined)
+  return cols.length > 0
+    ? cols
+    : undefined
+}
+
+function parseAmsTray(raw: unknown, fallbackId?: string): AmsTrayState | null {
+  if (!isRecord(raw))
+    return null
+  const id = parseOptionalId(raw.id) ?? fallbackId
+  if (!id)
+    return null
+
+  const tray: AmsTrayState = { id }
+  const trayType = parseOptionalTrimmedString(raw.tray_type)
+  const traySubBrands = parseOptionalTrimmedString(raw.tray_sub_brands)
+  const trayColor = parseOptionalTrimmedString(raw.tray_color)
+  const cols = parseOptionalCols(raw.cols)
+  const remain = parseOptionalRemain(raw.remain)
+  const nozzleTempMin = parseOptionalNonNegativeNumber(raw.nozzle_temp_min)
+  const nozzleTempMax = parseOptionalNonNegativeNumber(raw.nozzle_temp_max)
+  const dryingTemp = parseOptionalNonNegativeNumber(raw.drying_temp)
+  const dryingTime = parseOptionalNonNegativeNumber(raw.drying_time)
+
+  if (trayType !== undefined)
+    tray.trayType = trayType
+  if (traySubBrands !== undefined)
+    tray.traySubBrands = traySubBrands
+  if (trayColor !== undefined)
+    tray.trayColor = trayColor
+  if (cols !== undefined)
+    tray.cols = cols
+  if (remain !== undefined)
+    tray.remain = remain
+  if (nozzleTempMin !== undefined)
+    tray.nozzleTempMin = nozzleTempMin
+  if (nozzleTempMax !== undefined)
+    tray.nozzleTempMax = nozzleTempMax
+  if (dryingTemp !== undefined)
+    tray.dryingTemp = dryingTemp
+  if (dryingTime !== undefined)
+    tray.dryingTime = dryingTime
+
+  return tray
+}
+
+function parseAmsHumidity(raw: unknown): number | undefined {
+  const parsed = parseFiniteNumber(raw)
+  if (parsed === undefined)
+    return undefined
+  const rounded = Math.round(parsed)
+  if (rounded < 1 || rounded > 5)
+    return undefined
+  return rounded
+}
+
+function parseAmsHumidityRaw(raw: unknown): number | undefined {
+  const parsed = parseFiniteNumber(raw)
+  if (parsed === undefined || parsed < 0 || parsed > 100)
+    return undefined
+  return parsed
+}
+
+function parseDryTimeMinutes(raw: unknown): number | undefined {
+  const parsed = parseFiniteNumber(raw)
+  if (parsed === undefined || parsed < 0)
+    return undefined
+  return Math.round(parsed)
+}
+
+function parseAmsUnit(raw: unknown): AmsUnitState | null {
+  if (!isRecord(raw))
+    return null
+  const id = parseOptionalId(raw.id)
+  if (!id)
+    return null
+
+  const trays = Array.isArray(raw.tray)
+    ? raw.tray
+        .map(entry => parseAmsTray(entry))
+        .filter((entry): entry is AmsTrayState => entry !== null)
+    : []
+
+  const unit: AmsUnitState = { id, trays }
+  const humidity = parseAmsHumidity(raw.humidity)
+  const humidityRaw = parseAmsHumidityRaw(raw.humidity_raw)
+  const temp = parseFiniteNumber(raw.temp)
+  const dryTimeMinutes = parseDryTimeMinutes(raw.dry_time)
+
+  if (humidity !== undefined)
+    unit.humidity = humidity
+  if (humidityRaw !== undefined)
+    unit.humidityRaw = humidityRaw
+  if (temp !== undefined)
+    unit.temp = temp
+  if (dryTimeMinutes !== undefined)
+    unit.dryTimeMinutes = dryTimeMinutes
+
+  return unit
+}
+
+function parseAmsUnits(rawAms: unknown, fallback: AmsUnitState[]): AmsUnitState[] {
+  if (!isRecord(rawAms) || !Array.isArray(rawAms.ams))
+    return fallback
+  return rawAms.ams
+    .map(unit => parseAmsUnit(unit))
+    .filter((unit): unit is AmsUnitState => unit !== null)
+}
+
+function parseActiveTrayId(rawAms: unknown, fallback: string | null): string | null {
+  if (!isRecord(rawAms) || rawAms.tray_now === undefined)
+    return fallback
+  const parsed = parseFiniteNumber(rawAms.tray_now)
+  if (parsed === undefined || !Number.isInteger(parsed))
+    return fallback
+  if (parsed === 255)
+    return null
+  if (parsed === 254)
+    return 'external'
+  if (parsed >= 0 && parsed <= 15)
+    return String(parsed)
+  return fallback
+}
+
+function isPopulatedTray(tray: AmsTrayState): boolean {
+  return Boolean(tray.trayType || tray.traySubBrands)
+}
+
+function parseExternalSpool(report: RawPrintReport, fallback: AmsTrayState | null): AmsTrayState | null {
+  const hasVirSlot = report.vir_slot !== undefined
+  const hasVtTray = report.vt_tray !== undefined
+  if (!hasVirSlot && !hasVtTray)
+    return fallback
+
+  let sawValidContainer = false
+
+  if (Array.isArray(report.vir_slot)) {
+    sawValidContainer = true
+    const parsedSlots = report.vir_slot
+      .map(entry => parseAmsTray(entry))
+      .filter((entry): entry is AmsTrayState => entry !== null)
+    const preferredSlot = parsedSlots.find(slot => slot.id === '254' && isPopulatedTray(slot))
+      ?? parsedSlots.find(slot => isPopulatedTray(slot))
+    if (preferredSlot)
+      return preferredSlot
+  }
+
+  if (isRecord(report.vt_tray)) {
+    sawValidContainer = true
+    const vtTray = parseAmsTray(report.vt_tray, '254')
+    if (vtTray && isPopulatedTray(vtTray))
+      return vtTray
+  }
+
+  return sawValidContainer
+    ? null
+    : fallback
 }
 
 function parseChamberTemp(report: RawPrintReport, fallback: number): number {
@@ -371,21 +576,9 @@ export class BambuBridge extends EventEmitter {
       hms: Array.isArray(report.hms)
         ? resolveHmsEntries(report.hms)
         : this.state.hms,
-      ams: Array.isArray(report.ams?.ams)
-        ? report.ams.ams.map(unit => ({
-            id: unit.id,
-            humidity: unit.humidity,
-            temp: unit.temp,
-            trays: Array.isArray(unit.tray)
-              ? unit.tray.map(tray => ({
-                  id: tray.id,
-                  trayType: tray.tray_type,
-                  trayColor: tray.tray_color,
-                  remain: tray.remain,
-                }))
-              : [],
-          }))
-        : this.state.ams,
+      ams: parseAmsUnits(report.ams, this.state.ams),
+      activeTrayId: parseActiveTrayId(report.ams, this.state.activeTrayId),
+      externalSpool: parseExternalSpool(report, this.state.externalSpool),
     }
 
     this.emit('state', this.getState())
