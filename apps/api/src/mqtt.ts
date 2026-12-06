@@ -24,6 +24,11 @@ const FAN_GCODE_INDEX: Record<FanTarget, number> = {
   chamber: 3,
 }
 
+const MAX_TEMPERATURE_CELSIUS: Record<TemperatureTarget, number> = {
+  nozzle: 300,
+  bed: 110,
+}
+
 function formatGcodeNumber(value: number): string {
   const rounded = Math.round(value * 1000) / 1000
   return Object.is(rounded, -0)
@@ -454,10 +459,13 @@ export class BambuBridge extends EventEmitter {
   }
 
   setTemperature(target: TemperatureTarget, celsius: number): void {
+    if (!Number.isFinite(celsius))
+      throw new TypeError('Temperature must be a finite number')
     const command = target === 'nozzle'
       ? 'M104'
       : 'M140'
-    const temp = Math.round(celsius)
+    const maxTemp = MAX_TEMPERATURE_CELSIUS[target]
+    const temp = Math.max(0, Math.min(maxTemp, Math.round(celsius)))
     this.sendGcode(`${command} S${temp}\n`)
   }
 

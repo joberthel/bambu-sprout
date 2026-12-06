@@ -214,6 +214,34 @@ describe('bambuBridge', () => {
     ])
   })
 
+  it('clamps out-of-range finite temperatures and rejects non-finite temperatures in setTemperature', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'SER3', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    bridge.connect()
+    bridge.setTemperature('nozzle', 450)
+    bridge.setTemperature('nozzle', -25)
+    bridge.setTemperature('bed', 180)
+    bridge.setTemperature('bed', -10)
+
+    expect(() => bridge.setTemperature('nozzle', Number.NaN)).toThrow('Temperature must be a finite number')
+    expect(() => bridge.setTemperature('nozzle', Number.POSITIVE_INFINITY)).toThrow('Temperature must be a finite number')
+    expect(() => bridge.setTemperature('bed', Number.NEGATIVE_INFINITY)).toThrow('Temperature must be a finite number')
+
+    const params = fakeClient.publish.mock.calls.map(call =>
+      (JSON.parse(String(call[1])) as { print: { command: string, param: string } }).print.param,
+    )
+    expect(params).toEqual([
+      'M104 S300\n',
+      'M104 S0\n',
+      'M140 S110\n',
+      'M140 S0\n',
+    ])
+  })
+
   it('parses P2S telemetry fields including nested chamber temp, lights, job name, nozzle info, wifi, and stages', () => {
     const fakeClient = new FakeMqttClient()
     const bridge = new BambuBridge(

@@ -1020,13 +1020,34 @@ describe('buildServer', () => {
     expect(jogCustom.statusCode).toBe(200)
     expect(bridge.jog).toHaveBeenCalledWith('Z', -50, 600)
 
+    const jogZMaxFeedrate = await app.inject({
+      method: 'POST',
+      url: '/api/printer/jog',
+      payload: { axis: 'Z', distance: 10, feedrate: 1200 },
+    })
+    expect(jogZMaxFeedrate.statusCode).toBe(200)
+    expect(bridge.jog).toHaveBeenCalledWith('Z', 10, 1200)
+
+    const jogXYMaxFeedrate = await app.inject({
+      method: 'POST',
+      url: '/api/printer/jog',
+      payload: { axis: 'Y', distance: -0.1, feedrate: 6000 },
+    })
+    expect(jogXYMaxFeedrate.statusCode).toBe(200)
+    expect(bridge.jog).toHaveBeenCalledWith('Y', -0.1, 6000)
+
     // Invalid / out-of-range jog payloads
     const badJogs = [
       { axis: 'X', distance: 0 },
+      { axis: 'X', distance: 0.0001 },
+      { axis: 'Y', distance: -0.05 },
       { axis: 'X', distance: 100 },
       { axis: 'Y', distance: -51 },
       { axis: 'E', distance: 10 },
+      { axis: 'Z', distance: 10, feedrate: 1201 },
+      { axis: 'Z', distance: 10, feedrate: 3000 },
       { axis: 'Z', distance: 10, feedrate: 9999 },
+      { axis: 'X', distance: 10, feedrate: 6001 },
       { axis: 'Z', distance: 10, feedrate: 30 },
       { axis: 'Z', distance: 10, feedrate: 600.5 },
       { axis: 'X', distance: '10' },

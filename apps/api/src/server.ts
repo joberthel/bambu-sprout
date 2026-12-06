@@ -172,11 +172,25 @@ const fanBodySchema = z.object({
   percent: z.number().int().min(0).max(100),
 })
 
-const jogBodySchema = z.object({
-  axis: z.enum(['X', 'Y', 'Z']),
-  distance: z.number().finite().min(-50).max(50).refine(value => value !== 0),
-  feedrate: z.number().int().min(60).max(6000).optional(),
-})
+const jogDistanceSchema = z.number().finite().min(-50).max(50).refine(value => Math.abs(value) >= 0.1)
+
+const jogBodySchema = z.discriminatedUnion('axis', [
+  z.object({
+    axis: z.literal('X'),
+    distance: jogDistanceSchema,
+    feedrate: z.number().int().min(60).max(6000).optional(),
+  }),
+  z.object({
+    axis: z.literal('Y'),
+    distance: jogDistanceSchema,
+    feedrate: z.number().int().min(60).max(6000).optional(),
+  }),
+  z.object({
+    axis: z.literal('Z'),
+    distance: jogDistanceSchema,
+    feedrate: z.number().int().min(60).max(1200).optional(),
+  }),
+])
 
 const AXIS_LOCKED_STATES: ReadonlySet<GcodeState> = new Set([
   'RUNNING',
