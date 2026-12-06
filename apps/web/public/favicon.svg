@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="glow" cx="50%" cy="46%" r="44%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#09090b" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#09090b" stroke="#27272a" stroke-width="16" />
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="url(#glow)" />
+  <!-- Build plate base bar -->
+  <rect x="148" y="364" width="216" height="24" rx="12" fill="#27272a" />
+  <rect x="196" y="364" width="120" height="24" rx="12" fill="#10b981" fill-opacity="0.35" />
+  <!-- Central bamboo stem -->
+  <rect x="242" y="180" width="28" height="172" rx="14" fill="#10b981" />
+  <!-- Left geometric sprout leaf -->
+  <path d="M242 292 C178 292 140 250 140 190 C200 190 242 228 242 292 Z" fill="#34d399" />
+  <!-- Right geometric sprout leaf -->
+  <path d="M270 254 C338 254 378 208 378 140 C312 140 270 184 270 254 Z" fill="#10b981" />
+  <!-- Top emerald diamond accent -->
+  <polygon points="256,112 276,136 256,160 236,136" fill="#6ee7b7" />
+</svg>

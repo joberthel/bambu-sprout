@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { BadgeVariant } from '@/components/ui/Badge.vue'
-import { Clock, Fan, Flame, Layers, Thermometer, Wifi } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { Clock, Fan, Flame, Layers, Thermometer, Wifi, WifiOff } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AmsStatus from '@/components/AmsStatus.vue'
 import CameraFeed from '@/components/CameraFeed.vue'
 import ControlDrawer from '@/components/ControlDrawer.vue'
@@ -14,6 +14,26 @@ import { usePrinterWs } from '@/composables/usePrinterWs'
 
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
 const togglingMockHms = ref(false)
+const isOffline = ref(typeof navigator !== 'undefined' && !navigator.onLine)
+
+function handleOnline(): void {
+  isOffline.value = false
+}
+
+function handleOffline(): void {
+  isOffline.value = true
+}
+
+onMounted(() => {
+  isOffline.value = !navigator.onLine
+  window.addEventListener('online', handleOnline)
+  window.addEventListener('offline', handleOffline)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('online', handleOnline)
+  window.removeEventListener('offline', handleOffline)
+})
 
 async function toggleMockHmsAlert(): Promise<void> {
   if (!serverMeta.value.mock || togglingMockHms.value)
@@ -111,7 +131,17 @@ const progressBarClass = computed(() => {
 </script>
 
 <template>
-  <main class="mx-auto flex min-h-screen max-w-2xl flex-col gap-4 px-4 py-5">
+  <main class="safe-area-shell mx-auto flex min-h-dvh max-w-2xl flex-col gap-4">
+    <div
+      v-if="isOffline"
+      role="status"
+      aria-live="polite"
+      class="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+    >
+      <WifiOff class="h-3.5 w-3.5 shrink-0 text-amber-400" />
+      <span>Device is offline. Live telemetry and controls will resume when connectivity returns.</span>
+    </div>
+
     <header class="flex flex-col gap-2.5">
       <div class="flex items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
