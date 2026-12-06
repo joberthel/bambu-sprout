@@ -14,10 +14,15 @@ export interface AmsUnitState {
   trays: AmsTrayState[]
 }
 
+export type HmsSeverity = 'info' | 'warning' | 'error' | 'fatal'
+
 export interface HmsAlert {
   id: string
-  severity: 'info' | 'warning' | 'error' | 'fatal'
+  attr?: number
+  code?: number
+  severity: HmsSeverity
   message: string
+  wikiUrl: string
 }
 
 export interface ServerMeta {

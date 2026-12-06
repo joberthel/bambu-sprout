@@ -1,17 +1,34 @@
 <script setup lang="ts">
 import type { BadgeVariant } from '@/components/ui/Badge.vue'
 import { Clock, Fan, Flame, Layers, Thermometer, Wifi } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import AmsStatus from '@/components/AmsStatus.vue'
 import CameraFeed from '@/components/CameraFeed.vue'
 import ControlDrawer from '@/components/ControlDrawer.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
+import HmsBanner from '@/components/HmsBanner.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Progress from '@/components/ui/Progress.vue'
 import { usePrinterWs } from '@/composables/usePrinterWs'
 
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
+const togglingMockHms = ref(false)
+
+async function toggleMockHmsAlert(): Promise<void> {
+  if (!serverMeta.value.mock || togglingMockHms.value)
+    return
+  togglingMockHms.value = true
+  try {
+    await fetch('/api/mock/hms', { method: 'POST' })
+  }
+  catch {
+    // Ignore transient dev toggle network errors
+  }
+  finally {
+    togglingMockHms.value = false
+  }
+}
 
 const clampedProgress = computed(() =>
   Math.max(0, Math.min(100, Math.round(telemetry.value.progressPercent))),
@@ -154,8 +171,20 @@ const progressBarClass = computed(() => {
             Printer: {{ !wsConnected ? 'Unknown' : telemetry.connected ? 'Connected' : 'Offline' }}
           </span>
         </span>
+
+        <button
+          v-if="serverMeta.mock"
+          type="button"
+          :disabled="togglingMockHms"
+          class="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-violet-300 transition-colors hover:bg-violet-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50"
+          @click="toggleMockHmsAlert"
+        >
+          {{ telemetry.hms.length > 0 ? 'Clear Sample HMS' : 'Test Sample HMS' }}
+        </button>
       </div>
     </header>
+
+    <HmsBanner :alerts="telemetry.hms" />
 
     <CameraFeed
       :chamber-light-on="telemetry.chamberLightOn"
