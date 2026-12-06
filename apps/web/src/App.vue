@@ -1,11 +1,14 @@
 <script setup lang="ts">
+import type { BadgeVariant } from '@/components/ui/Badge.vue'
 import { Clock, Fan, Flame, Layers, Thermometer, Wifi } from '@lucide/vue'
 import { computed } from 'vue'
 import AmsStatus from '@/components/AmsStatus.vue'
 import CameraFeed from '@/components/CameraFeed.vue'
 import ControlDrawer from '@/components/ControlDrawer.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
+import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
+import Progress from '@/components/ui/Progress.vue'
 import { usePrinterWs } from '@/composables/usePrinterWs'
 
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
@@ -52,20 +55,27 @@ const nozzleSpec = computed(() => {
   return formattedType
 })
 
-const gcodeStateBadgeClass = computed(() => {
+const gcodeStateBadgeVariant = computed<BadgeVariant>(() => {
   switch (telemetry.value.gcodeState) {
     case 'RUNNING':
-      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-    case 'PREPARE':
-      return 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+      return 'success'
     case 'PAUSE':
-      return 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-    case 'FINISH':
-      return 'bg-teal-500/15 text-teal-300 border-teal-500/30'
+      return 'warning'
     case 'FAILED':
-      return 'bg-rose-500/15 text-rose-400 border-rose-500/30'
+      return 'destructive'
     default:
-      return 'bg-zinc-800 text-zinc-400 border-zinc-700'
+      return 'secondary'
+  }
+})
+
+const gcodeStateBadgeClass = computed(() => {
+  switch (telemetry.value.gcodeState) {
+    case 'PREPARE':
+      return 'shrink-0 border-sky-500/30 bg-sky-500/15 text-sky-400'
+    case 'FINISH':
+      return 'shrink-0 border-teal-500/30 bg-teal-500/15 text-teal-300'
+    default:
+      return 'shrink-0'
   }
 })
 
@@ -91,26 +101,28 @@ const progressBarClass = computed(() => {
           <h1 class="truncate text-lg font-semibold tracking-tight text-white">
             Bambu Sprout
           </h1>
-          <span
+          <Badge
             v-if="serverMeta.mock"
-            class="rounded-full border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-300"
+            variant="outline"
+            class="border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300"
           >
             Mock
-          </span>
-          <span
+          </Badge>
+          <Badge
             v-if="serverMeta.readOnly"
-            class="rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300"
+            variant="warning"
+            class="px-2 py-0.5 text-[11px]"
           >
             Read-Only
-          </span>
+          </Badge>
         </div>
 
-        <span
-          class="shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium"
+        <Badge
+          :variant="gcodeStateBadgeVariant"
           :class="gcodeStateBadgeClass"
         >
           {{ telemetry.gcodeState }}
-        </span>
+        </Badge>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -164,9 +176,12 @@ const progressBarClass = computed(() => {
             {{ telemetry.jobName || 'No active job' }}
           </h2>
         </div>
-        <span class="shrink-0 rounded-md bg-zinc-800 px-2 py-1 text-xs font-medium text-zinc-300">
+        <Badge
+          variant="secondary"
+          class="shrink-0 rounded-md px-2 py-1"
+        >
           {{ telemetry.stageLabel }}
-        </span>
+        </Badge>
       </div>
 
       <div class="space-y-1.5">
@@ -174,20 +189,11 @@ const progressBarClass = computed(() => {
           <span class="text-zinc-400">Progress</span>
           <span class="font-semibold tabular-nums text-zinc-100">{{ clampedProgress }}%</span>
         </div>
-        <div
-          class="h-2 w-full overflow-hidden rounded-full bg-zinc-800"
-          role="progressbar"
+        <Progress
+          :model-value="clampedProgress"
           aria-label="Print progress"
-          :aria-valuenow="clampedProgress"
-          aria-valuemin="0"
-          aria-valuemax="100"
-        >
-          <div
-            class="h-full rounded-full transition-all duration-300"
-            :class="progressBarClass"
-            :style="{ width: `${clampedProgress}%` }"
-          />
-        </div>
+          :indicator-class="progressBarClass"
+        />
       </div>
 
       <div class="grid grid-cols-2 gap-3 border-t border-zinc-800/80 pt-3 text-xs">
@@ -320,7 +326,11 @@ const progressBarClass = computed(() => {
       </div>
     </Card>
 
-    <ControlDrawer :telemetry="telemetry" />
+    <ControlDrawer
+      :telemetry="telemetry"
+      :printer-connected="telemetry.connected && wsConnected"
+      :read-only="serverMeta.readOnly"
+    />
     <AmsStatus :units="telemetry.ams" />
     <FileBrowser />
   </main>
