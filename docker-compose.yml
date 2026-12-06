@@ -1,0 +1,30 @@
+services:
+  go2rtc:
+    image: alexxit/go2rtc:latest
+    container_name: bambu-go2rtc
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      GO2RTC_STREAMS_BAMBU: 'rtsps://bblp:${BAMBU_ACCESS_CODE}@${BAMBU_IP}:322/streaming/live/1'
+
+  bambu-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bambu-sprout
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - go2rtc
+    environment:
+      PORT: '3001'
+      BAMBU_IP: '${BAMBU_IP}'
+      BAMBU_SERIAL: '${BAMBU_SERIAL}'
+      BAMBU_ACCESS_CODE: '${BAMBU_ACCESS_CODE}'
+      GO2RTC_URL: 'http://127.0.0.1:1984'
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: bambu-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
