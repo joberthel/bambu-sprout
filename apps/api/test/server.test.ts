@@ -9,10 +9,10 @@ import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
 import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
 import { buildServer, createPrinterClients, registerShutdownHandlers } from '../src/server.js'
 
-function createFakeBridge(): BridgeLike & EventEmitter {
+function createFakeBridge(connected = true): BridgeLike & EventEmitter {
   const emitter = new EventEmitter()
   const state = createInitialPrinterState()
-  state.connected = true
+  state.connected = connected
   state.gcodeState = 'RUNNING'
 
   return Object.assign(emitter, {
@@ -685,6 +685,168 @@ describe('buildServer', () => {
     expect(bridge.setChamberLight).not.toHaveBeenCalled()
     expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
+
+    await app.close()
+  })
+
+  it('returns 503 for all mutating printer endpoints when disconnected while keeping read routes available', async () => {
+    const bridge = createFakeBridge(false)
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    const health = await app.inject({ method: 'GET', url: '/api/health' })
+    expect(health.statusCode).toBe(200)
+    expect(health.json()).toEqual({
+      status: 'ok',
+      printerConnected: false,
+      readOnly: false,
+      mock: false,
+    })
+
+    const stateRes = await app.inject({ method: 'GET', url: '/api/printer/state' })
+    expect(stateRes.statusCode).toBe(200)
+    expect(stateRes.json().connected).toBe(false)
+
+    const mutations = [
+      { url: '/api/printer/pause' },
+      { url: '/api/printer/resume' },
+      { url: '/api/printer/stop' },
+      {
+        url: '/api/printer/light',
+        payload: { mode: 'on' },
+      },
+      {
+        url: '/api/printer/speed',
+        payload: { level: 3 },
+      },
+      {
+        url: '/api/printer/gcode',
+        payload: { gcode: 'G28' },
+      },
+    ]
+
+    for (const req of mutations) {
+      const res = await app.inject({
+        method: 'POST',
+        url: req.url,
+        payload: req.payload,
+      })
+      expect(res.statusCode).toBe(503)
+      expect(res.json()).toEqual({ error: 'Printer is not connected' })
+    }
+
+    expect(bridge.pause).not.toHaveBeenCalled()
+    expect(bridge.resume).not.toHaveBeenCalled()
+    expect(bridge.stop).not.toHaveBeenCalled()
+    expect(bridge.setChamberLight).not.toHaveBeenCalled()
+    expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.sendGcode).not.toHaveBeenCalled()
+
+    await app.close()
+  })
+
+  it('prioritizes 403 read-only guard over 503 when printer is disconnected', async () => {
+    const bridge = createFakeBridge(false)
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      readOnly: true,
+    })
+
+    const mutations = [
+      { url: '/api/printer/pause' },
+      { url: '/api/printer/resume' },
+      { url: '/api/printer/stop' },
+      {
+        url: '/api/printer/light',
+        payload: { mode: 'off' },
+      },
+      {
+        url: '/api/printer/speed',
+        payload: { level: 2 },
+      },
+      {
+        url: '/api/printer/gcode',
+        payload: { gcode: 'G28' },
+      },
+    ]
+
+    for (const req of mutations) {
+      const res = await app.inject({
+        method: 'POST',
+        url: req.url,
+        payload: req.payload,
+      })
+      expect(res.statusCode).toBe(403)
+      expect(res.json()).toEqual({ error: 'Printer is in read-only mode' })
+    }
+
+    expect(bridge.pause).not.toHaveBeenCalled()
+    expect(bridge.resume).not.toHaveBeenCalled()
+    expect(bridge.stop).not.toHaveBeenCalled()
+    expect(bridge.setChamberLight).not.toHaveBeenCalled()
+    expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.sendGcode).not.toHaveBeenCalled()
+
+    await app.close()
+  })
+
+  it('returns clean 503 without leaking error details if a bridge command throws during a disconnect race', async () => {
+    const bridge = createFakeBridge(true)
+    const disconnectError = new Error('MQTT client is not connected: internal details')
+    vi.mocked(bridge.pause).mockImplementation(() => {
+      throw disconnectError
+    })
+    vi.mocked(bridge.setChamberLight).mockImplementation(() => {
+      throw disconnectError
+    })
+    vi.mocked(bridge.setSpeedLevel).mockImplementation(() => {
+      throw disconnectError
+    })
+    vi.mocked(bridge.sendGcode).mockImplementation(() => {
+      throw disconnectError
+    })
+
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    const responses = await Promise.all([
+      app.inject({ method: 'POST', url: '/api/printer/pause' }),
+
+      app.inject({
+        method: 'POST',
+        url: '/api/printer/light',
+        payload: { mode: 'on' },
+      }),
+
+      app.inject({
+        method: 'POST',
+        url: '/api/printer/speed',
+        payload: { level: 4 },
+      }),
+
+      app.inject({
+        method: 'POST',
+        url: '/api/printer/gcode',
+        payload: { gcode: 'G28' },
+      }),
+    ])
+
+    for (const res of responses) {
+      expect(res.statusCode).toBe(503)
+      expect(res.json()).toEqual({ error: 'Printer is not connected' })
+      expect(res.body).not.toContain('internal details')
+    }
 
     await app.close()
   })
