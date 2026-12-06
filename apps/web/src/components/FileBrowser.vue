@@ -510,6 +510,8 @@ watch(
 
 onMounted(refresh)
 
+defineExpose({ refresh })
+
 onBeforeUnmount(() => {
   teardownPreviewVideo()
   listAbortController?.abort()

@@ -7,12 +7,14 @@ import CameraFeed from '@/components/CameraFeed.vue'
 import ControlDrawer from '@/components/ControlDrawer.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
 import HmsBanner from '@/components/HmsBanner.vue'
+import SlicerDrawer from '@/components/SlicerDrawer.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Progress from '@/components/ui/Progress.vue'
 import { usePrinterWs } from '@/composables/usePrinterWs'
 
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
+const fileBrowserRef = ref<InstanceType<typeof FileBrowser> | null>(null)
 const togglingMockHms = ref(false)
 const isOffline = ref(typeof navigator !== 'undefined' && !navigator.onLine)
 
@@ -401,7 +403,17 @@ const progressBarClass = computed(() => {
       :active-tray-id="telemetry.activeTrayId"
       :external-spool="telemetry.externalSpool"
     />
+    <SlicerDrawer
+      :gcode-state="telemetry.gcodeState"
+      :printer-connected="telemetry.connected && wsConnected"
+      :read-only="serverMeta.readOnly"
+      :has-ams="telemetry.ams.length > 0"
+      :nozzle-diameter="telemetry.nozzleDiameter"
+      :storage="telemetry.storage"
+      @uploaded="fileBrowserRef?.refresh()"
+    />
     <FileBrowser
+      ref="fileBrowserRef"
       :gcode-state="telemetry.gcodeState"
       :printer-connected="telemetry.connected && wsConnected"
       :read-only="serverMeta.readOnly"
