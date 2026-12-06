@@ -128,8 +128,8 @@ const drawerOpen = ref(false)
 const feedbackError = ref<string | null>(null)
 const selectedStep = ref<JogStep>(10)
 
-const nozzleInput = ref(String(props.telemetry.nozzleTargetTemp))
-const bedInput = ref(String(props.telemetry.bedTargetTemp))
+const nozzleInput = ref<string | number>(String(props.telemetry.nozzleTargetTemp))
+const bedInput = ref<string | number>(String(props.telemetry.bedTargetTemp))
 const dirtyTargets = ref<Record<TemperatureTarget, boolean>>({
   nozzle: false,
   bed: false,
@@ -142,6 +142,12 @@ const fanDrafts = ref<Record<FanTarget, number>>({
 })
 
 const draggingFans = ref<Record<FanTarget, boolean>>({
+  part: false,
+  aux: false,
+  chamber: false,
+})
+
+const committingFans = ref<Record<FanTarget, boolean>>({
   part: false,
   aux: false,
   chamber: false,
@@ -228,7 +234,7 @@ function syncDraftsFromTelemetry(): void {
     bedInput.value = String(props.telemetry.bedTargetTemp)
 
   for (const control of fanControls) {
-    if (!draggingFans.value[control.key])
+    if (!draggingFans.value[control.key] && !committingFans.value[control.key])
       fanDrafts.value[control.key] = telemetryFanSpeed(control.key)
   }
 }
@@ -412,7 +418,7 @@ async function applyCustomTemperature(target: TemperatureTarget): Promise<void> 
   const maxTemp = target === 'nozzle'
     ? NOZZLE_MAX_TEMP
     : BED_MAX_TEMP
-  const trimmed = rawValue.trim()
+  const trimmed = String(rawValue).trim()
   const parsed = Number(trimmed)
 
   if (trimmed.length === 0 || !Number.isInteger(parsed) || parsed < 0 || parsed > maxTemp) {
@@ -447,14 +453,27 @@ function releaseFanDrag(fan: FanTarget): void {
   draggingFans.value[fan] = false
 }
 
+function cancelFanDrag(fan: FanTarget): void {
+  draggingFans.value[fan] = false
+  if (!committingFans.value[fan])
+    fanDrafts.value[fan] = telemetryFanSpeed(fan)
+}
+
 async function handleFanCommit(fan: FanTarget, value: number): Promise<void> {
   draggingFans.value[fan] = false
   const percent = Math.max(0, Math.min(100, Math.round(value)))
   fanDrafts.value[fan] = percent
+  committingFans.value[fan] = true
 
-  const ok = await sendAction('fan', '/api/printer/fan', { fan, percent })
-  if (!ok && !disposed)
-    fanDrafts.value[fan] = telemetryFanSpeed(fan)
+  try {
+    const ok = await sendAction('fan', '/api/printer/fan', { fan, percent })
+    if (!ok && !disposed)
+      fanDrafts.value[fan] = telemetryFanSpeed(fan)
+  }
+  finally {
+    if (!disposed)
+      committingFans.value[fan] = false
+  }
 }
 
 async function jogAxis(axis: JogAxis, direction: 1 | -1): Promise<void> {
@@ -520,7 +539,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-if="feedbackError"
+      v-if="feedbackError && !drawerOpen"
       role="alert"
       class="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
     >
@@ -531,7 +550,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         aria-label="Dismiss error"
-        class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
         @click="dismissFeedback"
       >
         <X class="h-3.5 w-3.5" />
@@ -631,20 +650,22 @@ onBeforeUnmount(() => {
         <div
           v-if="feedbackError"
           role="alert"
-          class="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          class="sticky top-0 z-20 rounded-lg border border-rose-500/40 bg-zinc-950/95 shadow-md shadow-black/40 backdrop-blur-sm"
         >
-          <div class="flex min-w-0 items-center gap-2">
-            <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
-            <span class="break-words">{{ feedbackError }}</span>
+          <div class="flex items-center justify-between gap-2 rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
+            <div class="flex min-w-0 items-center gap-2">
+              <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span class="break-words">{{ feedbackError }}</span>
+            </div>
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
+              @click="dismissFeedback"
+            >
+              <X class="h-3.5 w-3.5" />
+            </button>
           </div>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-            @click="dismissFeedback"
-          >
-            <X class="h-3.5 w-3.5" />
-          </button>
         </div>
 
         <!-- Temperatures -->
@@ -687,6 +708,7 @@ onBeforeUnmount(() => {
 
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <form
+              novalidate
               class="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3"
               @submit.prevent="applyCustomTemperature('nozzle')"
             >
@@ -726,6 +748,7 @@ onBeforeUnmount(() => {
             </form>
 
             <form
+              novalidate
               class="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3"
               @submit.prevent="applyCustomTemperature('bed')"
             >
@@ -787,7 +810,7 @@ onBeforeUnmount(() => {
               @update:model-value="value => handleFanInput(fan.key, value)"
               @change="value => handleFanCommit(fan.key, value)"
               @pointerup="releaseFanDrag(fan.key)"
-              @pointercancel="releaseFanDrag(fan.key)"
+              @pointercancel="cancelFanDrag(fan.key)"
               @focusout="releaseFanDrag(fan.key)"
             />
           </div>
