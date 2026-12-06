@@ -169,6 +169,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     : DEFAULT_CAMERA_TIMEOUT_MS
   const sockets = new Set<WebSocket>()
   const socketAlive = new Map<WebSocket, boolean>()
+  const activeCameraTeardowns = new Set<() => void>()
 
   const cleanupSocket = (socket: WebSocket): void => {
     sockets.delete(socket)
@@ -216,6 +217,13 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   }
 
   options.bridge.on('state', handleStateUpdate)
+  app.addHook('preClose', async () => {
+    const teardowns = [...activeCameraTeardowns]
+    activeCameraTeardowns.clear()
+    for (const teardown of teardowns)
+      teardown()
+  })
+
   app.addHook('onClose', async () => {
     clearInterval(heartbeatTimer)
     options.bridge.off('state', handleStateUpdate)
@@ -296,7 +304,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { prints, timelapses }
   })
 
-  app.get('/api/camera/stream.mp4', async (request, reply) => {
+  app.get('/api/camera/stream.mp4', async (_request, reply) => {
     const streamUrl = new URL('/api/stream.mp4?src=bambu', options.go2rtcUrl)
     const controller = new AbortController()
     let timedOut = false
@@ -309,23 +317,29 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }, cameraTimeoutMs)
     timeoutHandle.unref()
 
-    const cleanupListeners = (): void => {
-      request.raw.off('close', onClientClose)
+    const cleanup = (): void => {
       reply.raw.off('close', onClientClose)
+      activeCameraTeardowns.delete(abortStream)
+    }
+
+    function abortStream(): void {
+      clientDisconnected = true
+      clearTimeout(timeoutHandle)
+      cleanup()
+      controller.abort(new Error('Client disconnected'))
+      if (upstreamStream && !upstreamStream.destroyed)
+        upstreamStream.destroy()
+      if (!reply.raw.writableEnded && !reply.raw.destroyed)
+        reply.raw.destroy()
     }
 
     function onClientClose(): void {
       if (reply.raw.writableEnded || clientDisconnected)
         return
-      clientDisconnected = true
-      clearTimeout(timeoutHandle)
-      cleanupListeners()
-      controller.abort(new Error('Client disconnected'))
-      if (upstreamStream && !upstreamStream.destroyed)
-        upstreamStream.destroy()
+      abortStream()
     }
 
-    request.raw.on('close', onClientClose)
+    activeCameraTeardowns.add(abortStream)
     reply.raw.on('close', onClientClose)
 
     let upstream: Response
@@ -334,7 +348,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     catch {
       clearTimeout(timeoutHandle)
-      cleanupListeners()
+      cleanup()
       if (clientDisconnected) {
         reply.hijack()
         return
@@ -347,14 +361,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     clearTimeout(timeoutHandle)
 
     if (clientDisconnected) {
-      cleanupListeners()
+      cleanup()
       await upstream.body?.cancel().catch(() => undefined)
       reply.hijack()
       return
     }
 
     if (!upstream.ok || !upstream.body) {
-      cleanupListeners()
+      cleanup()
       await upstream.body?.cancel().catch(() => undefined)
       return reply.code(502).send({ error: 'Camera stream unavailable' })
     }
@@ -365,14 +379,14 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0])
     upstreamStream = nodeStream
-    nodeStream.once('close', cleanupListeners)
-    nodeStream.once('end', cleanupListeners)
-    nodeStream.once('error', cleanupListeners)
+    nodeStream.once('close', cleanup)
+    nodeStream.once('end', cleanup)
+    nodeStream.once('error', cleanup)
 
     return reply.send(nodeStream)
   })
 
-  app.get('/api/camera/snapshot.jpg', async (request, reply) => {
+  app.get('/api/camera/snapshot.jpg', async (_request, reply) => {
     const snapshotUrl = new URL('/api/frame.jpeg?src=bambu', options.go2rtcUrl)
     const controller = new AbortController()
     let timedOut = false
@@ -384,25 +398,36 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }, cameraTimeoutMs)
     timeoutHandle.unref()
 
-    const cleanupListeners = (): void => {
-      request.raw.off('close', onClientClose)
+    const cleanup = (): void => {
       reply.raw.off('close', onClientClose)
+      activeCameraTeardowns.delete(abortSnapshot)
+    }
+
+    function abortSnapshot(): void {
+      clientDisconnected = true
+      clearTimeout(timeoutHandle)
+      cleanup()
+      controller.abort(new Error('Client disconnected'))
+      if (!reply.raw.writableEnded && !reply.raw.destroyed)
+        reply.raw.destroy()
     }
 
     function onClientClose(): void {
       if (reply.raw.writableEnded || clientDisconnected)
         return
-      clientDisconnected = true
-      clearTimeout(timeoutHandle)
-      cleanupListeners()
-      controller.abort(new Error('Client disconnected'))
+      abortSnapshot()
     }
 
-    request.raw.on('close', onClientClose)
+    activeCameraTeardowns.add(abortSnapshot)
     reply.raw.on('close', onClientClose)
 
     try {
       const upstream = await fetchImpl(snapshotUrl, { signal: controller.signal })
+      if (clientDisconnected) {
+        await upstream.body?.cancel().catch(() => undefined)
+        reply.hijack()
+        return
+      }
       if (!upstream.ok) {
         await upstream.body?.cancel().catch(() => undefined)
         return reply.code(502).send({ error: 'Camera snapshot unavailable' })
@@ -430,7 +455,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
     finally {
       clearTimeout(timeoutHandle)
-      cleanupListeners()
+      cleanup()
     }
   })
 

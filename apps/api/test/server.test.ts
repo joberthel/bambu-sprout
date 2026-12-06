@@ -378,6 +378,140 @@ describe('buildServer', () => {
     await app.close()
   })
 
+  it('serves camera stream and snapshot over real HTTP with an async delayed upstream', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    const mp4Payload = Buffer.from('0000001866747970', 'hex')
+    const jpegPayload = Buffer.from('ffd8ffe00010ffd9', 'hex')
+    const signals: Array<AbortSignal | null | undefined> = []
+
+    const fetchImpl = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+      signals.push(init?.signal)
+      await new Promise(resolve => setTimeout(resolve, 25))
+      const url = String(input)
+      if (url.includes('/api/stream.mp4')) {
+        return new Response(mp4Payload, {
+          status: 200,
+          headers: { 'content-type': 'video/mp4' },
+        })
+      }
+      return new Response(jpegPayload, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      })
+    })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 5_000,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    const httpGet = (url: string): Promise<{ statusCode: number | undefined, headers: http.IncomingHttpHeaders, body: Buffer }> =>
+      new Promise((resolve, reject) => {
+        const req = http.get(url, (res) => {
+          const chunks: Buffer[] = []
+          res.on('data', (chunk: Buffer) => {
+            chunks.push(chunk)
+          })
+          res.on('end', () => {
+            resolve({
+              statusCode: res.statusCode,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            })
+          })
+          res.on('error', reject)
+        })
+        req.on('error', reject)
+      })
+
+    const streamRes = await httpGet(`${address}/api/camera/stream.mp4`)
+    expect(streamRes.statusCode).toBe(200)
+    expect(streamRes.headers['content-type']).toBe('video/mp4')
+    expect(streamRes.headers['cache-control']).toBe('no-store')
+    expect(streamRes.body).toEqual(mp4Payload)
+
+    const snapshotRes = await httpGet(`${address}/api/camera/snapshot.jpg`)
+    expect(snapshotRes.statusCode).toBe(200)
+    expect(snapshotRes.headers['content-type']).toBe('image/jpeg')
+    expect(snapshotRes.headers['cache-control']).toBe('no-store')
+    expect(snapshotRes.body).toEqual(jpegPayload)
+
+    expect(signals).toHaveLength(2)
+    expect(signals[0]?.aborted).toBe(false)
+    expect(signals[1]?.aborted).toBe(false)
+
+    await app.close()
+  })
+
+  it('aborts active camera streams during graceful server shutdown without hanging', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+
+    let streamAborted!: () => void
+    const streamAbortedPromise = new Promise<void>((resolve) => {
+      streamAborted = resolve
+    })
+    let streamCancelled!: () => void
+    const streamCancelledPromise = new Promise<void>((resolve) => {
+      streamCancelled = resolve
+    })
+
+    const fetchImpl = vi.fn((_input: URL | RequestInfo, init?: RequestInit) => {
+      init?.signal?.addEventListener('abort', () => {
+        streamAborted()
+      }, { once: true })
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x00, 0x00, 0x00, 0x18]))
+        },
+        cancel() {
+          streamCancelled()
+        },
+      })
+
+      return Promise.resolve(new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      }))
+    })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 5_000,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    const activeReq = await new Promise<http.ClientRequest>((resolve, reject) => {
+      const req = http.get(`${address}/api/camera/stream.mp4`, (res) => {
+        res.on('error', () => {})
+        res.once('data', () => {
+          resolve(req)
+        })
+      })
+      req.on('error', (err) => {
+        if (!req.destroyed)
+          reject(err)
+      })
+    })
+    activeReq.removeAllListeners('error')
+    activeReq.on('error', () => {})
+
+    await app.close()
+    await Promise.all([streamAbortedPromise, streamCancelledPromise])
+    activeReq.destroy()
+  })
+
   it('streams initial state with meta and updated printer state over WebSocket', async () => {
     const bridge = createFakeBridge()
     const ftps = createFakeFtps()
