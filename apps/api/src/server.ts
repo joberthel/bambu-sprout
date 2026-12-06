@@ -234,16 +234,30 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   })
 
   app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
-    if (
-      readOnly
-      && request.method !== 'GET'
+    const isPrinterMutation = request.method !== 'GET'
       && request.method !== 'HEAD'
       && request.url.startsWith('/api/printer/')
-    ) {
+    if (!isPrinterMutation)
+      return undefined
+
+    if (readOnly)
       return reply.code(403).send({ error: 'Printer is in read-only mode' })
-    }
+
+    if (!options.bridge.getState().connected)
+      return reply.code(503).send({ error: 'Printer is not connected' })
+
     return undefined
   })
+
+  const runPrinterCommand = (reply: FastifyReply, action: () => void): FastifyReply | { ok: true } => {
+    try {
+      action()
+      return { ok: true }
+    }
+    catch {
+      return reply.code(503).send({ error: 'Printer is not connected' })
+    }
+  }
 
   app.get('/api/health', async () => ({
     status: 'ok',
@@ -254,28 +268,29 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get('/api/printer/state', async () => options.bridge.getState())
 
-  app.post('/api/printer/pause', async () => {
-    options.bridge.pause()
-    return { ok: true }
-  })
+  app.post('/api/printer/pause', async (_request, reply) =>
+    runPrinterCommand(reply, () => {
+      options.bridge.pause()
+    }))
 
-  app.post('/api/printer/resume', async () => {
-    options.bridge.resume()
-    return { ok: true }
-  })
+  app.post('/api/printer/resume', async (_request, reply) =>
+    runPrinterCommand(reply, () => {
+      options.bridge.resume()
+    }))
 
-  app.post('/api/printer/stop', async () => {
-    options.bridge.stop()
-    return { ok: true }
-  })
+  app.post('/api/printer/stop', async (_request, reply) =>
+    runPrinterCommand(reply, () => {
+      options.bridge.stop()
+    }))
 
   app.post('/api/printer/light', async (request, reply) => {
     const parsed = lightBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid light mode' })
 
-    options.bridge.setChamberLight(parsed.data.mode)
-    return { ok: true }
+    return runPrinterCommand(reply, () => {
+      options.bridge.setChamberLight(parsed.data.mode)
+    })
   })
 
   app.post('/api/printer/speed', async (request, reply) => {
@@ -283,8 +298,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid speed level' })
 
-    options.bridge.setSpeedLevel(parsed.data.level)
-    return { ok: true }
+    return runPrinterCommand(reply, () => {
+      options.bridge.setSpeedLevel(parsed.data.level)
+    })
   })
 
   app.post('/api/printer/gcode', async (request, reply) => {
@@ -292,8 +308,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid G-code payload' })
 
-    options.bridge.sendGcode(parsed.data.gcode)
-    return { ok: true }
+    return runPrinterCommand(reply, () => {
+      options.bridge.sendGcode(parsed.data.gcode)
+    })
   })
 
   app.get('/api/files', async () => {
