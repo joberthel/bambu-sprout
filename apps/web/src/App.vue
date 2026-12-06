@@ -365,6 +365,11 @@ const progressBarClass = computed(() => {
       :active-tray-id="telemetry.activeTrayId"
       :external-spool="telemetry.externalSpool"
     />
-    <FileBrowser />
+    <FileBrowser
+      :gcode-state="telemetry.gcodeState"
+      :printer-connected="telemetry.connected && wsConnected"
+      :read-only="serverMeta.readOnly"
+      :has-ams="telemetry.ams.length > 0"
+    />
   </main>
 </template>
