@@ -2,7 +2,16 @@
 import type { MseStreamHandle } from '@/lib/mseStream'
 import { Lightbulb, Maximize2, Minimize2, RefreshCw, VideoOff } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import Card from '@/components/ui/Card.vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { isMseSupported, startMseStream } from '@/lib/mseStream'
 
 type PlaybackState = 'loading' | 'live' | 'reconnecting' | 'error'
@@ -435,86 +444,112 @@ onBeforeUnmount(() => {
             Make sure go2rtc is running and LAN Only Liveview is enabled on the printer.
           </p>
         </div>
-        <button
+        <Button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-[0.98]"
+          variant="outline"
+          size="sm"
+          class="border-zinc-700 bg-zinc-800 text-zinc-100 hover:bg-zinc-700 hover:text-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700"
           @click="handleManualReload"
         >
           <RefreshCw class="h-3.5 w-3.5" />
           <span>Retry stream</span>
-        </button>
+        </Button>
       </div>
 
       <!-- Top-left stream state pill -->
-      <div class="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full border border-white/10 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm">
+      <Badge
+        variant="outline"
+        class="pointer-events-none absolute top-2.5 left-2.5 h-auto gap-1.5 border-white/10 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm"
+      >
         <span
           class="h-2 w-2 rounded-full"
           :class="statusDotClass"
         />
         <span :class="statusTextClass">{{ statusBadgeLabel }}</span>
-      </div>
+      </Badge>
 
       <!-- Top-right quick controls -->
-      <div class="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-        <button
-          type="button"
-          :disabled="lightDisabled"
-          :aria-label="lightAriaLabel"
-          :aria-pressed="chamberLightOn"
-          :title="lightAriaLabel"
-          class="flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-          :class="[
-            chamberLightOn
-              ? 'border-amber-400/50 bg-amber-500/25 text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
-              : 'border-white/15 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900/90',
-            lightDisabled ? 'cursor-not-allowed opacity-45' : 'active:scale-95',
-          ]"
-          @click="toggleChamberLight"
-        >
-          <Lightbulb class="h-4 w-4" />
-        </button>
+      <TooltipProvider>
+        <div class="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                :disabled="lightDisabled"
+                :aria-label="lightAriaLabel"
+                :aria-pressed="chamberLightOn"
+                class="size-9 rounded-full backdrop-blur-sm"
+                :class="[
+                  chamberLightOn
+                    ? 'border-amber-400/50 bg-amber-500/25 text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.35)] hover:bg-amber-500/35 hover:text-amber-200 dark:border-amber-400/50 dark:bg-amber-500/25 dark:hover:bg-amber-500/35'
+                    : 'border-white/15 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900/90 hover:text-zinc-100 dark:border-white/15 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/90',
+                ]"
+                @click="toggleChamberLight"
+              >
+                <Lightbulb class="h-4 w-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{{ lightAriaLabel }}</TooltipContent>
+          </Tooltip>
 
-        <button
-          type="button"
-          aria-label="Reload camera stream"
-          title="Reload camera stream"
-          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-95"
-          @click="handleManualReload"
-        >
-          <RefreshCw
-            class="h-4 w-4"
-            :class="playbackState === 'loading' || playbackState === 'reconnecting' ? 'animate-spin' : ''"
-          />
-        </button>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Reload camera stream"
+                class="size-9 rounded-full border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm hover:bg-zinc-900/90 hover:text-zinc-100 dark:border-white/15 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/90"
+                @click="handleManualReload"
+              >
+                <RefreshCw
+                  class="h-4 w-4"
+                  :class="playbackState === 'loading' || playbackState === 'reconnecting' ? 'animate-spin' : ''"
+                />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Reload camera stream</TooltipContent>
+          </Tooltip>
 
-        <button
-          type="button"
-          :disabled="fullscreenDisabled"
-          :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
-          :title="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
-          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-          :class="fullscreenDisabled ? 'cursor-not-allowed opacity-45' : 'hover:bg-zinc-900/90 active:scale-95'"
-          @click="toggleFullscreen"
-        >
-          <Minimize2
-            v-if="isFullscreen"
-            class="h-4 w-4"
-          />
-          <Maximize2
-            v-else
-            class="h-4 w-4"
-          />
-        </button>
-      </div>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                :disabled="fullscreenDisabled"
+                :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
+                class="size-9 rounded-full border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm hover:bg-zinc-900/90 hover:text-zinc-100 dark:border-white/15 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/90"
+                @click="toggleFullscreen"
+              >
+                <Minimize2
+                  v-if="isFullscreen"
+                  class="h-4 w-4"
+                />
+                <Maximize2
+                  v-else
+                  class="h-4 w-4"
+                />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{{ isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen' }}</TooltipContent>
+          </Tooltip>
+        </div>
+      </TooltipProvider>
 
       <!-- Subtle inline light feedback toast -->
-      <div
+      <Alert
         v-if="lightError"
+        variant="destructive"
         role="status"
-        class="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md border border-rose-500/30 bg-zinc-950/85 px-2.5 py-1 text-[11px] font-medium text-rose-300 backdrop-blur-sm"
+        class="pointer-events-none absolute right-2.5 bottom-2.5 w-auto rounded-md border-rose-500/30 bg-zinc-950/85 px-2.5 py-1 text-rose-300 backdrop-blur-sm"
       >
-        {{ lightError }}
-      </div>
+        <AlertDescription class="text-[11px] font-medium text-rose-300">
+          {{ lightError }}
+        </AlertDescription>
+      </Alert>
     </div>
   </Card>
 </template>

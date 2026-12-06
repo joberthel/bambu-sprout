@@ -3,9 +3,21 @@ import type { CSSProperties } from 'vue'
 import type { AmsTrayState, AmsUnitState } from '@/composables/usePrinterWs'
 import { Disc3, Droplets, Flame, Thermometer } from '@lucide/vue'
 import { computed } from 'vue'
-import Badge from '@/components/ui/Badge.vue'
-import Card from '@/components/ui/Card.vue'
-import Progress from '@/components/ui/Progress.vue'
+import { Badge } from '@/components/ui/badge'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 const props = defineProps<{
   units: AmsUnitState[]
@@ -126,33 +138,33 @@ function formatSlotCode(unit: AmsUnitState, unitIndex: number, tray: AmsTrayStat
 }
 
 function getHumidityMeta(level?: number): { label: string, badgeClass: string } {
-  const base = 'px-2 py-0.5 text-[11px] tabular-nums'
+  const base = 'h-auto px-2 py-0.5 text-[11px] tabular-nums'
   switch (level) {
     case 1:
       return {
         label: 'Wet',
-        badgeClass: `${base} border-rose-500/30 bg-rose-500/15 text-rose-400`,
+        badgeClass: `${base} border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400`,
       }
     case 2:
       return {
         label: 'Moderate',
-        badgeClass: `${base} border-amber-500/30 bg-amber-500/15 text-amber-300`,
+        badgeClass: `${base} border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-300`,
       }
     case 3:
       return {
         label: 'Good',
-        badgeClass: `${base} border-sky-500/30 bg-sky-500/15 text-sky-300`,
+        badgeClass: `${base} border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-300`,
       }
     case 4:
     case 5:
       return {
         label: 'Dry',
-        badgeClass: `${base} border-emerald-500/30 bg-emerald-500/15 text-emerald-400`,
+        badgeClass: `${base} border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400`,
       }
     default:
       return {
         label: 'Unknown',
-        badgeClass: `${base} border-zinc-700 bg-zinc-800 text-zinc-300`,
+        badgeClass: `${base} border-border bg-muted text-muted-foreground`,
       }
   }
 }
@@ -229,214 +241,225 @@ function formatSubBrand(tray: AmsTrayState): string | null {
 
 function getRemainBarClass(remain: number): string {
   if (remain <= 15)
-    return 'bg-rose-500'
+    return '**:data-[slot=progress-indicator]:bg-rose-500'
   if (remain <= 35)
-    return 'bg-amber-400'
-  return 'bg-emerald-500'
+    return '**:data-[slot=progress-indicator]:bg-amber-400'
+  return '**:data-[slot=progress-indicator]:bg-emerald-500'
 }
 </script>
 
 <template>
-  <Card class="space-y-4">
-    <div class="flex items-center justify-between gap-2">
-      <h2 class="flex items-center gap-1.5 text-sm font-semibold text-zinc-200">
-        <Disc3 class="h-4 w-4 text-zinc-400" />
+  <Card>
+    <CardHeader class="items-center">
+      <CardTitle class="flex items-center gap-1.5 text-sm font-semibold">
+        <Disc3 class="h-4 w-4 text-muted-foreground" />
         <span>AMS &amp; Filament</span>
-      </h2>
-      <span
-        v-if="activeTraySummary"
-        class="text-[11px] font-medium text-emerald-400"
+      </CardTitle>
+      <CardAction v-if="activeTraySummary" class="self-center">
+        <span class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+          {{ activeTraySummary }}
+        </span>
+      </CardAction>
+    </CardHeader>
+
+    <CardContent class="space-y-4">
+      <p v-if="units.length === 0 && !externalSpool" class="text-xs text-muted-foreground">
+        No AMS or external spool telemetry received yet.
+      </p>
+
+      <TooltipProvider>
+        <div v-for="(unit, unitIndex) in units" :key="unit.id" class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold text-foreground">
+                {{ formatUnitTitle(unit, unitIndex) }}
+              </span>
+
+              <Badge
+                v-if="unit.dryTimeMinutes !== undefined && Number.isFinite(unit.dryTimeMinutes) && Math.round(unit.dryTimeMinutes) > 0"
+                variant="outline"
+                class="h-auto border-orange-500/35 bg-orange-500/15 px-2 py-0.5 text-[11px] text-orange-600 dark:text-orange-300"
+              >
+                <Flame class="h-3 w-3 shrink-0 text-orange-500 dark:text-orange-400" />
+                <span>Drying · {{ formatDryTime(unit.dryTimeMinutes) }} left</span>
+              </Badge>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <Tooltip v-if="unit.humidity !== undefined || unit.humidityRaw !== undefined">
+                <TooltipTrigger as-child>
+                  <Badge
+                    as="button"
+                    type="button"
+                    variant="outline"
+                    :class="getHumidityMeta(unit.humidity).badgeClass"
+                  >
+                    <Droplets class="h-3 w-3 shrink-0" />
+                    <span>{{ formatHumidityText(unit) }}</span>
+                  </Badge>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {{ unit.humidity !== undefined ? `Silica status: ${getHumidityMeta(unit.humidity).label} (${unit.humidity}/5)` : 'Relative humidity' }}
+                </TooltipContent>
+              </Tooltip>
+
+              <Badge
+                v-if="unit.temp !== undefined && Number.isFinite(unit.temp)"
+                variant="outline"
+                class="h-auto bg-muted/50 px-2 py-0.5 text-[11px] font-normal tabular-nums text-foreground/80"
+              >
+                <Thermometer class="h-3 w-3 shrink-0 text-muted-foreground" />
+                <span>{{ unit.temp.toFixed(1) }}°C</span>
+              </Badge>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div
+              v-for="(tray, trayIndex) in unit.trays"
+              :key="tray.id"
+              class="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition-colors"
+              :class="isTrayActive(unit, tray)
+                ? 'border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40'
+                : 'border-border bg-muted/40'"
+            >
+              <div class="flex items-center justify-between gap-1">
+                <span class="text-[11px] font-medium tabular-nums text-muted-foreground">
+                  {{ formatSlotCode(unit, unitIndex, tray, trayIndex) }}
+                </span>
+                <Badge
+                  v-if="isTrayActive(unit, tray)"
+                  variant="outline"
+                  class="h-4 border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0 text-[10px] leading-4 text-emerald-600 dark:text-emerald-400"
+                >
+                  Active
+                </Badge>
+              </div>
+
+              <div class="flex flex-col items-center gap-1 text-center">
+                <span
+                  class="h-7 w-7 rounded-full border shadow-inner"
+                  :class="isTrayPopulated(tray)
+                    ? 'border-border'
+                    : 'border-dashed border-border bg-muted'"
+                  :style="getSwatchStyle(tray)"
+                  :aria-label="isTrayPopulated(tray) ? `${formatPrimaryLabel(tray, 'Filament')} color swatch` : 'Empty slot'"
+                />
+
+                <span
+                  class="max-w-full truncate text-xs font-semibold"
+                  :class="isTrayPopulated(tray) ? 'text-foreground' : 'text-muted-foreground'"
+                >
+                  {{ formatPrimaryLabel(tray, 'Empty') }}
+                </span>
+
+                <span
+                  v-if="formatSubBrand(tray)"
+                  class="max-w-full truncate text-[11px] text-muted-foreground"
+                  :title="formatSubBrand(tray) ?? undefined"
+                >
+                  {{ formatSubBrand(tray) }}
+                </span>
+
+                <span
+                  v-if="formatNozzleTempRange(tray)"
+                  class="text-[10px] tabular-nums text-muted-foreground"
+                >
+                  {{ formatNozzleTempRange(tray) }}
+                </span>
+              </div>
+
+              <div class="space-y-1 pt-0.5">
+                <template v-if="isTrayPopulated(tray) && tray.remain !== undefined && Number.isFinite(tray.remain) && tray.remain >= 0">
+                  <div class="flex items-center justify-between text-[10px] tabular-nums">
+                    <span class="text-muted-foreground">RFID</span>
+                    <span class="font-medium text-foreground">{{ Math.min(100, tray.remain) }}%</span>
+                  </div>
+                  <Progress
+                    :model-value="Math.min(100, tray.remain)"
+                    :aria-label="`${formatSlotCode(unit, unitIndex, tray, trayIndex)} remaining filament`"
+                    class="h-1.5"
+                    :class="getRemainBarClass(tray.remain)"
+                  />
+                </template>
+                <p
+                  v-else
+                  class="text-center text-[11px] tabular-nums text-muted-foreground"
+                >
+                  —
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </TooltipProvider>
+
+      <div
+        v-if="externalSpool"
+        class="rounded-xl border p-3 transition-colors"
+        :class="activeTrayId === 'external'
+          ? 'border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40'
+          : 'border-border bg-muted/40'"
       >
-        {{ activeTraySummary }}
-      </span>
-    </div>
-
-    <p v-if="units.length === 0 && !externalSpool" class="text-xs text-zinc-400">
-      No AMS or external spool telemetry received yet.
-    </p>
-
-    <div v-for="(unit, unitIndex) in units" :key="unit.id" class="space-y-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="text-xs font-semibold text-zinc-200">
-            {{ formatUnitTitle(unit, unitIndex) }}
-          </span>
-
-          <Badge
-            v-if="unit.dryTimeMinutes !== undefined && Number.isFinite(unit.dryTimeMinutes) && Math.round(unit.dryTimeMinutes) > 0"
-            variant="outline"
-            class="border-orange-500/35 bg-orange-500/15 px-2 py-0.5 text-[11px] text-orange-300"
-          >
-            <Flame class="h-3 w-3 shrink-0 text-orange-400" />
-            <span>Drying · {{ formatDryTime(unit.dryTimeMinutes) }} left</span>
-          </Badge>
-        </div>
-
-        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <Badge
-            v-if="unit.humidity !== undefined || unit.humidityRaw !== undefined"
-            variant="outline"
-            :class="getHumidityMeta(unit.humidity).badgeClass"
-            :title="unit.humidity !== undefined ? `Silica status: ${getHumidityMeta(unit.humidity).label} (${unit.humidity}/5)` : 'Relative humidity'"
-          >
-            <Droplets class="h-3 w-3 shrink-0" />
-            <span>{{ formatHumidityText(unit) }}</span>
-          </Badge>
-
-          <span
-            v-if="unit.temp !== undefined && Number.isFinite(unit.temp)"
-            class="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950/70 px-2 py-0.5 tabular-nums text-zinc-300"
-          >
-            <Thermometer class="h-3 w-3 shrink-0 text-zinc-400" />
-            <span>{{ unit.temp.toFixed(1) }}°C</span>
-          </span>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <div
-          v-for="(tray, trayIndex) in unit.trays"
-          :key="tray.id"
-          class="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition-colors"
-          :class="isTrayActive(unit, tray)
-            ? 'border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40'
-            : 'border-zinc-800/90 bg-zinc-950/60'"
-        >
-          <div class="flex items-center justify-between gap-1">
-            <span class="text-[11px] font-medium tabular-nums text-zinc-500">
-              {{ formatSlotCode(unit, unitIndex, tray, trayIndex) }}
-            </span>
-            <Badge
-              v-if="isTrayActive(unit, tray)"
-              variant="success"
-              class="px-1.5 py-0 text-[10px] leading-4"
-            >
-              Active
-            </Badge>
-          </div>
-
-          <div class="flex flex-col items-center gap-1 text-center">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-3">
             <span
-              class="h-7 w-7 rounded-full border shadow-inner"
-              :class="isTrayPopulated(tray)
-                ? 'border-zinc-600/80'
-                : 'border-dashed border-zinc-700 bg-zinc-900'"
-              :style="getSwatchStyle(tray)"
-              :aria-label="isTrayPopulated(tray) ? `${formatPrimaryLabel(tray, 'Filament')} color swatch` : 'Empty slot'"
+              class="h-8 w-8 shrink-0 rounded-full border border-border shadow-inner"
+              :style="getSwatchStyle(externalSpool)"
+              :aria-label="`${formatPrimaryLabel(externalSpool, 'External spool')} color swatch`"
             />
-
-            <span
-              class="max-w-full truncate text-xs font-semibold"
-              :class="isTrayPopulated(tray) ? 'text-zinc-100' : 'text-zinc-500'"
-            >
-              {{ formatPrimaryLabel(tray, 'Empty') }}
-            </span>
-
-            <span
-              v-if="formatSubBrand(tray)"
-              class="max-w-full truncate text-[11px] text-zinc-400"
-              :title="formatSubBrand(tray) ?? undefined"
-            >
-              {{ formatSubBrand(tray) }}
-            </span>
-
-            <span
-              v-if="formatNozzleTempRange(tray)"
-              class="text-[10px] tabular-nums text-zinc-500"
-            >
-              {{ formatNozzleTempRange(tray) }}
-            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  External Spool
+                </span>
+                <Badge
+                  v-if="activeTrayId === 'external'"
+                  variant="outline"
+                  class="h-4 border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0 text-[10px] leading-4 text-emerald-600 dark:text-emerald-400"
+                >
+                  Active
+                </Badge>
+              </div>
+              <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <span class="truncate text-xs font-semibold text-foreground">
+                  {{ formatPrimaryLabel(externalSpool, 'Loaded') }}
+                </span>
+                <span
+                  v-if="formatSubBrand(externalSpool)"
+                  class="truncate text-[11px] text-muted-foreground"
+                >
+                  {{ formatSubBrand(externalSpool) }}
+                </span>
+                <span
+                  v-if="formatNozzleTempRange(externalSpool)"
+                  class="text-[11px] tabular-nums text-muted-foreground"
+                >
+                  {{ formatNozzleTempRange(externalSpool) }}
+                </span>
+              </div>
+            </div>
           </div>
 
-          <div class="space-y-1 pt-0.5">
-            <template v-if="isTrayPopulated(tray) && tray.remain !== undefined && Number.isFinite(tray.remain)">
-              <div class="flex items-center justify-between text-[10px] tabular-nums">
-                <span class="text-zinc-500">RFID</span>
-                <span class="font-medium text-zinc-300">{{ tray.remain }}%</span>
+          <div class="w-20 shrink-0">
+            <template v-if="isTrayPopulated(externalSpool) && externalSpool.remain !== undefined && Number.isFinite(externalSpool.remain) && externalSpool.remain >= 0">
+              <div class="mb-1 flex items-center justify-between text-[10px] tabular-nums">
+                <span class="text-muted-foreground">RFID</span>
+                <span class="font-medium text-foreground">{{ Math.min(100, externalSpool.remain) }}%</span>
               </div>
               <Progress
-                :model-value="tray.remain"
-                :aria-label="`${formatSlotCode(unit, unitIndex, tray, trayIndex)} remaining filament`"
+                :model-value="Math.min(100, externalSpool.remain)"
+                aria-label="External spool remaining filament"
                 class="h-1.5"
-                :indicator-class="getRemainBarClass(tray.remain)"
+                :class="getRemainBarClass(externalSpool.remain)"
               />
             </template>
-            <p
-              v-else
-              class="text-center text-[11px] tabular-nums text-zinc-500"
-            >
+            <p v-else class="text-right text-xs tabular-nums text-muted-foreground">
               —
             </p>
           </div>
         </div>
       </div>
-    </div>
-
-    <div
-      v-if="externalSpool"
-      class="rounded-xl border p-3 transition-colors"
-      :class="activeTrayId === 'external'
-        ? 'border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40'
-        : 'border-zinc-800/90 bg-zinc-950/60'"
-    >
-      <div class="flex items-center justify-between gap-3">
-        <div class="flex min-w-0 items-center gap-3">
-          <span
-            class="h-8 w-8 shrink-0 rounded-full border border-zinc-600/80 shadow-inner"
-            :style="getSwatchStyle(externalSpool)"
-            :aria-label="`${formatPrimaryLabel(externalSpool, 'External spool')} color swatch`"
-          />
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
-                External Spool
-              </span>
-              <Badge
-                v-if="activeTrayId === 'external'"
-                variant="success"
-                class="px-1.5 py-0 text-[10px] leading-4"
-              >
-                Active
-              </Badge>
-            </div>
-            <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-              <span class="truncate text-xs font-semibold text-zinc-100">
-                {{ formatPrimaryLabel(externalSpool, 'Loaded') }}
-              </span>
-              <span
-                v-if="formatSubBrand(externalSpool)"
-                class="truncate text-[11px] text-zinc-400"
-              >
-                {{ formatSubBrand(externalSpool) }}
-              </span>
-              <span
-                v-if="formatNozzleTempRange(externalSpool)"
-                class="text-[11px] tabular-nums text-zinc-500"
-              >
-                {{ formatNozzleTempRange(externalSpool) }}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div class="w-20 shrink-0">
-          <template v-if="isTrayPopulated(externalSpool) && externalSpool.remain !== undefined && Number.isFinite(externalSpool.remain)">
-            <div class="mb-1 flex items-center justify-between text-[10px] tabular-nums">
-              <span class="text-zinc-500">RFID</span>
-              <span class="font-medium text-zinc-300">{{ externalSpool.remain }}%</span>
-            </div>
-            <Progress
-              :model-value="externalSpool.remain"
-              aria-label="External spool remaining filament"
-              class="h-1.5"
-              :indicator-class="getRemainBarClass(externalSpool.remain)"
-            />
-          </template>
-          <p v-else class="text-right text-xs tabular-nums text-zinc-500">
-            —
-          </p>
-        </div>
-      </div>
-    </div>
+    </CardContent>
   </Card>
 </template>
