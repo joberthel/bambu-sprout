@@ -819,6 +819,7 @@ describe('buildServer', () => {
       ftps,
       go2rtcUrl: 'http://127.0.0.1:1984',
     })
+    const warnSpy = vi.spyOn(app.log, 'warn')
 
     const responses = await Promise.all([
       app.inject({ method: 'POST', url: '/api/printer/pause' }),
@@ -847,6 +848,8 @@ describe('buildServer', () => {
       expect(res.json()).toEqual({ error: 'Printer is not connected' })
       expect(res.body).not.toContain('internal details')
     }
+    expect(warnSpy).toHaveBeenCalledTimes(4)
+    expect(warnSpy).toHaveBeenCalledWith({ err: disconnectError }, 'Printer command failed')
 
     await app.close()
   })

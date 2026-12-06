@@ -254,7 +254,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       action()
       return { ok: true }
     }
-    catch {
+    catch (err) {
+      app.log.warn({ err }, 'Printer command failed')
       return reply.code(503).send({ error: 'Printer is not connected' })
     }
   }
