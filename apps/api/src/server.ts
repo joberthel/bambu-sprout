@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
-import type { SdCardFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
 import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
@@ -16,8 +16,10 @@ import Fastify from 'fastify'
 import { z } from 'zod'
 import { parseEnv } from './env.js'
 import { BambuFtpsClient, isFtpNotFoundError, isValidTimelapseFilename } from './ftps.js'
-import { MockBambuBridge, MockFtpsClient } from './mock.js'
+import { MockBambuBridge, MockStorageClient } from './mock.js'
 import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
+import { PrinterStorageClient } from './storage.js'
+import { BambuTunnelClient } from './tunnel.js'
 
 export interface BridgeLike {
   getState: () => PrinterState
@@ -42,14 +44,19 @@ export interface ConnectableBridge extends BridgeLike {
 }
 
 export interface FtpsLike {
-  listPrintFiles: (directory?: string | readonly string[]) => Promise<SdCardFile[]>
-  listTimelapses: (directory?: string) => Promise<SdCardFile[]>
+  listPrintFiles: (directory?: string | readonly string[]) => Promise<PrinterFile[]>
+  listTimelapses: (directory?: string) => Promise<PrinterFile[]>
   streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
 }
 
-export interface ServerOptions {
+export type StorageLike = FtpsLike
+
+export type ServerStorageOptions
+  = | { storage: StorageLike, ftps?: FtpsLike }
+    | { storage?: StorageLike, ftps: FtpsLike }
+
+export type ServerOptions = ServerStorageOptions & {
   bridge: BridgeLike
-  ftps: FtpsLike
   go2rtcUrl: string
   publicDir?: string
   fetchImpl?: typeof fetch
@@ -120,13 +127,30 @@ export function registerShutdownHandlers(
   }
 }
 
-export function createPrinterClients(env: AppEnv): { bridge: ConnectableBridge, ftps: FtpsLike } {
+export function createPrinterClients(env: AppEnv): {
+  bridge: ConnectableBridge
+  storage: StorageLike
+  ftps: FtpsLike
+} {
   if (env.BAMBU_MOCK) {
+    const storage = new MockStorageClient()
     return {
       bridge: new MockBambuBridge(),
-      ftps: new MockFtpsClient(),
+      storage,
+      ftps: storage,
     }
   }
+
+  const storage = new PrinterStorageClient({
+    internal: new BambuTunnelClient({
+      ip: env.BAMBU_IP,
+      accessCode: env.BAMBU_ACCESS_CODE,
+    }),
+    usb: new BambuFtpsClient({
+      ip: env.BAMBU_IP,
+      accessCode: env.BAMBU_ACCESS_CODE,
+    }),
+  })
 
   return {
     bridge: new BambuBridge({
@@ -134,10 +158,8 @@ export function createPrinterClients(env: AppEnv): { bridge: ConnectableBridge, 
       serial: env.BAMBU_SERIAL,
       accessCode: env.BAMBU_ACCESS_CODE,
     }),
-    ftps: new BambuFtpsClient({
-      ip: env.BAMBU_IP,
-      accessCode: env.BAMBU_ACCESS_CODE,
-    }),
+    storage,
+    ftps: storage,
   }
 }
 
@@ -158,17 +180,25 @@ const gcodeBodySchema = z.object({
   gcode: z.string().min(1).max(2048),
 })
 
+const storageSourceSchema = z.enum(['internal', 'usb'])
+
 const startPrintBodySchema = z.object({
   filePath: z.string().min(1).max(512).refine(
     value => normalizePrintFilePath(value) !== null,
     { message: 'Invalid print file path' },
   ),
+  storage: storageSourceSchema.optional(),
   plateNumber: z.number().int().min(1).max(32).default(1),
   bedLeveling: z.boolean().default(true),
   flowCalibration: z.boolean().default(false),
   timelapse: z.boolean().default(false),
   useAms: z.boolean().default(true),
   amsMapping: z.array(z.number().int().min(-1).max(15)).max(16).optional(),
+})
+
+const timelapseQuerySchema = z.object({
+  download: z.string().optional(),
+  storage: storageSourceSchema.optional(),
 })
 
 const temperatureBodySchema = z.discriminatedUnion('target', [
@@ -220,6 +250,7 @@ function isAxisMoveBlocked(gcodeState: GcodeState): boolean {
 
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false })
+  const storageClient: StorageLike = options.storage ?? options.ftps!
   const fetchImpl = options.fetchImpl ?? fetch
   const readOnly = options.readOnly ?? false
   const mock = options.mock ?? false
@@ -423,6 +454,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return runPrinterCommand(reply, () => {
       options.bridge.startPrint({
         filePath: parsed.data.filePath,
+        ...(parsed.data.storage !== undefined
+          ? { storage: parsed.data.storage }
+          : {}),
         plateNumber: parsed.data.plateNumber,
         bedLeveling: parsed.data.bedLeveling,
         flowCalibration: parsed.data.flowCalibration,
@@ -460,8 +494,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.get('/api/files', async (_request, reply) => {
     try {
       const [prints, timelapses] = await Promise.all([
-        options.ftps.listPrintFiles(),
-        options.ftps.listTimelapses(),
+        storageClient.listPrintFiles(),
+        storageClient.listTimelapses(),
       ])
       return { prints, timelapses }
     }
@@ -473,7 +507,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get('/api/timelapses/:name', async (request, reply) => {
     const params = request.params as { name?: string }
-    const query = request.query as { download?: string }
+    const parsedQuery = timelapseQuerySchema.safeParse(request.query)
+    if (!parsedQuery.success)
+      return reply.code(400).send({ error: 'Invalid timelapse query parameters' })
+
+    const query = parsedQuery.data
     const name = params.name ?? ''
     const rawPathWithoutQuery = request.url.split('?')[0] ?? ''
     const rawNameSegment = rawPathWithoutQuery.slice('/api/timelapses/'.length)
@@ -514,7 +552,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     let stream: Readable
     try {
-      stream = await options.ftps.streamTimelapse(name, { signal: controller.signal })
+      stream = await storageClient.streamTimelapse(name, {
+        signal: controller.signal,
+        ...(query.storage !== undefined
+          ? { storage: query.storage }
+          : {}),
+      })
     }
     catch (err) {
       cleanup()
@@ -762,12 +805,12 @@ async function start(): Promise<void> {
   })
 
   const env = parseEnv(process.env)
-  const { bridge, ftps } = createPrinterClients(env)
+  const { bridge, storage } = createPrinterClients(env)
 
   const defaultPublicDir = path.resolve(currentDir, '../public')
   const app = await buildServer({
     bridge,
-    ftps,
+    storage,
     go2rtcUrl: env.GO2RTC_URL,
     publicDir: env.PUBLIC_DIR ?? defaultPublicDir,
     logger: true,

@@ -11,9 +11,22 @@ export type SpeedLevel = 1 | 2 | 3 | 4
 export type TemperatureTarget = 'nozzle' | 'bed'
 export type FanTarget = 'part' | 'aux' | 'chamber'
 export type JogAxis = 'X' | 'Y' | 'Z'
+export type StorageSource = 'internal' | 'usb'
+
+export interface StoragePoolState {
+  available: boolean
+  freeKb: number
+  totalKb: number
+}
+
+export interface PrinterStorageState {
+  internal: StoragePoolState
+  usb: StoragePoolState
+}
 
 export interface StartPrintOptions {
   filePath: string
+  storage?: StorageSource
   plateNumber?: number
   bedLeveling?: boolean
   flowCalibration?: boolean
@@ -52,7 +65,7 @@ export function normalizePrintFilePath(rawPath: string): string | null {
 
   const segments = withoutLeadingSlash.split('/')
   for (const segment of segments) {
-    if (segment.trim().length === 0 || segment.startsWith('.') || segment.includes('..'))
+    if (segment.trim().length === 0 || segment === '.' || segment === '..' || segment.startsWith('.'))
       return null
   }
 
@@ -137,6 +150,7 @@ export interface PrinterState {
   ams: AmsUnitState[]
   activeTrayId: string | null
   externalSpool: AmsTrayState | null
+  storage: PrinterStorageState
 }
 
 export interface BambuBridgeConfig {
@@ -186,6 +200,8 @@ interface RawPrintReport {
   ams?: unknown
   vir_slot?: unknown
   vt_tray?: unknown
+  sdcard?: unknown
+  ipcam?: unknown
 }
 
 export function createInitialPrinterState(): PrinterState {
@@ -217,6 +233,18 @@ export function createInitialPrinterState(): PrinterState {
     ams: [],
     activeTrayId: null,
     externalSpool: null,
+    storage: {
+      internal: {
+        available: false,
+        freeKb: 0,
+        totalKb: 0,
+      },
+      usb: {
+        available: false,
+        freeKb: 0,
+        totalKb: 0,
+      },
+    },
   }
 }
 
@@ -434,6 +462,80 @@ function parseExternalSpool(report: RawPrintReport, fallback: AmsTrayState | nul
     : fallback
 }
 
+function parseStorageState(report: RawPrintReport, fallback: PrinterStorageState): PrinterStorageState {
+  const ipcam = isRecord(report.ipcam)
+    ? report.ipcam
+    : null
+  const rawInternalFree = ipcam
+    ? parseOptionalNonNegativeNumber(ipcam.tl_internal_free_kb)
+    : undefined
+  const rawInternalTotal = ipcam
+    ? parseOptionalNonNegativeNumber(ipcam.tl_internal_total_kb)
+    : undefined
+  const rawExternalFree = ipcam
+    ? parseOptionalNonNegativeNumber(ipcam.tl_external_free_kb)
+    : undefined
+  const rawExternalTotal = ipcam
+    ? parseOptionalNonNegativeNumber(ipcam.tl_external_total_kb)
+    : undefined
+  const hasSdcard = typeof report.sdcard === 'boolean'
+
+  if (
+    rawInternalFree === undefined
+    && rawInternalTotal === undefined
+    && rawExternalFree === undefined
+    && rawExternalTotal === undefined
+    && !hasSdcard
+  ) {
+    return fallback
+  }
+
+  const internalTotalKb = rawInternalTotal !== undefined
+    ? Math.round(rawInternalTotal)
+    : fallback.internal.totalKb
+  const internalFreeKb = rawInternalFree !== undefined
+    ? Math.round(rawInternalFree)
+    : fallback.internal.freeKb
+  const internalAvailable = rawInternalTotal !== undefined
+    ? internalTotalKb > 0
+    : fallback.internal.available
+
+  let usbTotalKb: number
+  let usbFreeKb: number
+  let usbAvailable: boolean
+
+  if (hasSdcard && !report.sdcard && rawExternalTotal === undefined && rawExternalFree === undefined) {
+    usbTotalKb = 0
+    usbFreeKb = 0
+    usbAvailable = false
+  }
+  else {
+    usbTotalKb = rawExternalTotal !== undefined
+      ? Math.round(rawExternalTotal)
+      : fallback.usb.totalKb
+    usbFreeKb = rawExternalFree !== undefined
+      ? Math.round(rawExternalFree)
+      : fallback.usb.freeKb
+    const sdcardPresent = hasSdcard
+      ? Boolean(report.sdcard)
+      : fallback.usb.available
+    usbAvailable = sdcardPresent || usbTotalKb > 0
+  }
+
+  return {
+    internal: {
+      available: internalAvailable,
+      freeKb: internalFreeKb,
+      totalKb: internalTotalKb,
+    },
+    usb: {
+      available: usbAvailable,
+      freeKb: usbFreeKb,
+      totalKb: usbTotalKb,
+    },
+  }
+}
+
 function parseChamberTemp(report: RawPrintReport, fallback: number): number {
   const ctcTemp = parseFiniteNumber(report.device?.ctc?.info?.temp)
   if (ctcTemp !== undefined)
@@ -630,6 +732,7 @@ export class BambuBridge extends EventEmitter {
       ams: parseAmsUnits(report.ams, this.state.ams),
       activeTrayId: parseActiveTrayId(report.ams, this.state.activeTrayId),
       externalSpool: parseExternalSpool(report, this.state.externalSpool),
+      storage: parseStorageState(report, this.state.storage),
     }
 
     this.emit('state', this.getState())
@@ -749,7 +852,16 @@ export class BambuBridge extends EventEmitter {
           ? [0]
           : [])
 
-    // Bambu LAN project_file expects a 3-slash local FTP URI (ftp:///<relativePath>) and firmware schema keys.
+    const storage = options.storage ?? 'usb'
+    const url = storage === 'internal'
+      ? (normalizedPath.startsWith('userdata/')
+          ? `file:///${normalizedPath}`
+          : `brtc://emmc/${normalizedPath}`)
+      : `ftp:///${normalizedPath}`
+
+    // Bambu LAN project_file selects storage via URL scheme:
+    // - USB / FTPS volume: ftp:///<relativePath>
+    // - Internal memory: file:///userdata/... for explicit printer paths or brtc://emmc/<name> for cache names
     // For .3mf archives, param targets the sliced plate inside the archive; for raw .gcode, param is the file path.
     this.publishCommand({
       print: {
@@ -764,7 +876,7 @@ export class BambuBridge extends EventEmitter {
         subtask_id: '0',
         subtask_name: basename,
         file: '',
-        url: `ftp:///${normalizedPath}`,
+        url,
         md5: '',
         bed_type: 'auto',
         bed_levelling: options.bedLeveling ?? true,

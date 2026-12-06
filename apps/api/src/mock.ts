@@ -1,7 +1,7 @@
 import type { Readable } from 'node:stream'
-import type { SdCardFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
-import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
+import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, StorageSource, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
@@ -131,6 +131,18 @@ export function createMockPrinterState(overrides?: Partial<PrinterState>): Print
         ],
       },
     ],
+    storage: {
+      internal: {
+        available: true,
+        freeKb: 898_470,
+        totalKb: 962_560,
+      },
+      usb: {
+        available: true,
+        freeKb: 12_400_000,
+        totalKb: 31_200_000,
+      },
+    },
     ...overrides,
     stageLabel: overrides?.stageLabel ?? resolveStageLabel(stageCurrent),
   }
@@ -429,7 +441,11 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
   }
 }
 
-interface SamplePrintEntry extends Omit<SdCardFile, 'path'> {
+interface SamplePrintEntry extends Omit<PrinterFile, 'path'> {
+  defaultDir: string
+}
+
+interface SampleTimelapseEntry extends Omit<PrinterFile, 'path'> {
   defaultDir: string
 }
 
@@ -439,31 +455,59 @@ const SAMPLE_PRINT_FILES: ReadonlyArray<SamplePrintEntry> = [
     defaultDir: '/',
     size: 1_842_910,
     modifiedAt: '2026-04-01T14:20:00.000Z',
+    storage: 'usb',
   },
   {
     name: 'Gridfinity_2x3_Bin.3mf',
     defaultDir: '/cache',
     size: 4_521_088,
     modifiedAt: '2026-04-02T09:10:00.000Z',
+    storage: 'usb',
   },
   {
     name: 'Cable_Clip_PETG.gcode',
     defaultDir: '/model',
     size: 742_155,
     modifiedAt: '2026-04-03T18:45:00.000Z',
+    storage: 'usb',
+  },
+  {
+    name: 'Spool_Holder_P2S.gcode.3mf',
+    defaultDir: '/userdata/model/history',
+    size: 2_494_371,
+    modifiedAt: '2026-04-04T11:30:00.000Z',
+    storage: 'internal',
+  },
+  {
+    name: 'Bed_Scraper.gcode.3mf',
+    defaultDir: '/userdata/model/bbl/bbl-n7',
+    size: 427_088,
+    modifiedAt: '2026-04-01T08:00:00.000Z',
+    storage: 'internal',
   },
 ]
 
-const SAMPLE_TIMELAPSE_FILES: ReadonlyArray<Omit<SdCardFile, 'path'>> = [
+const SAMPLE_TIMELAPSE_FILES: ReadonlyArray<SampleTimelapseEntry> = [
   {
     name: 'timelapse_2026-04-01_14-22-10.mp4',
+    defaultDir: '/timelapse',
     size: 18_432_000,
     modifiedAt: '2026-04-01T14:38:00.000Z',
+    storage: 'usb',
   },
   {
     name: 'timelapse_2026-04-02_09-15-44.mp4',
+    defaultDir: '/timelapse',
     size: 27_104_512,
     modifiedAt: '2026-04-02T10:12:00.000Z',
+    storage: 'usb',
+  },
+  {
+    name: 'video_2026-04-04_11-35-00.mp4',
+    defaultDir: '/userdata/media/timelapse',
+    size: 5_825_461,
+    modifiedAt: '2026-04-04T12:05:00.000Z',
+    storage: 'internal',
   },
 ]
 
@@ -512,7 +556,7 @@ function joinMockPath(directory: string, filename: string): string {
 }
 
 export class MockFtpsClient implements FtpsLike {
-  async listPrintFiles(directory?: string | readonly string[]): Promise<SdCardFile[]> {
+  async listPrintFiles(directory?: string | readonly string[]): Promise<PrinterFile[]> {
     if (typeof directory === 'string') {
       const normalized = normalizeDirectory(directory)
       return SAMPLE_PRINT_FILES.map(({ defaultDir: _dir, ...file }) => ({
@@ -533,11 +577,13 @@ export class MockFtpsClient implements FtpsLike {
       }))
   }
 
-  async listTimelapses(directory = '/timelapse'): Promise<SdCardFile[]> {
-    const normalized = normalizeDirectory(directory)
-    return SAMPLE_TIMELAPSE_FILES.map(file => ({
+  async listTimelapses(directory?: string): Promise<PrinterFile[]> {
+    const normalized = directory !== undefined
+      ? normalizeDirectory(directory)
+      : null
+    return SAMPLE_TIMELAPSE_FILES.map(({ defaultDir, ...file }) => ({
       ...file,
-      path: joinMockPath(normalized, file.name),
+      path: joinMockPath(normalized ?? defaultDir, file.name),
     }))
   }
 
@@ -545,7 +591,7 @@ export class MockFtpsClient implements FtpsLike {
     if (!isValidTimelapseFilename(filename))
       throw new Error('Invalid timelapse filename')
 
-    const { signal } = options
+    const { signal, storage } = options
     if (signal?.aborted) {
       const reason: unknown = signal.reason
       if (reason instanceof Error)
@@ -555,7 +601,9 @@ export class MockFtpsClient implements FtpsLike {
       throw err
     }
 
-    const match = SAMPLE_TIMELAPSE_FILES.find(file => file.name === filename)
+    const match = SAMPLE_TIMELAPSE_FILES.find(file =>
+      file.name === filename && (!storage || file.storage === storage),
+    )
     if (!match)
       throw new FtpsNotFoundError(filename)
 
@@ -576,3 +624,6 @@ export class MockFtpsClient implements FtpsLike {
     return stream
   }
 }
+
+export const MockStorageClient = MockFtpsClient
+export type { StorageSource }

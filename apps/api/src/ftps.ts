@@ -1,7 +1,10 @@
 import type { AccessOptions, FileInfo } from 'basic-ftp'
 import type { Readable, Writable } from 'node:stream'
+import type { StorageSource } from './mqtt.js'
 import { PassThrough } from 'node:stream'
 import { Client } from 'basic-ftp'
+
+export type { StorageSource }
 
 export interface FtpsConfig {
   ip: string
@@ -10,12 +13,15 @@ export interface FtpsConfig {
   timeoutMs?: number
 }
 
-export interface SdCardFile {
+export interface PrinterFile {
   name: string
   path: string
   size: number
   modifiedAt: string
+  storage: StorageSource
 }
+
+export type SdCardFile = PrinterFile
 
 export interface FtpClientLike {
   access: (options: AccessOptions) => Promise<unknown>
@@ -26,6 +32,7 @@ export interface FtpClientLike {
 
 export interface StreamTimelapseOptions {
   directory?: string
+  storage?: StorageSource
   signal?: AbortSignal
   stallTimeoutMs?: number
 }
@@ -103,7 +110,7 @@ export class BambuFtpsClient {
     this.createClient = createClient ?? (() => new Client(this.config.timeoutMs))
   }
 
-  async listPrintFiles(directories: string | readonly string[] = DEFAULT_PRINT_DIRECTORIES): Promise<SdCardFile[]> {
+  async listPrintFiles(directories: string | readonly string[] = DEFAULT_PRINT_DIRECTORIES): Promise<PrinterFile[]> {
     const rawDirs = typeof directories === 'string'
       ? [directories]
       : directories
@@ -112,7 +119,7 @@ export class BambuFtpsClient {
     ]
 
     return this.withClient(async (client) => {
-      const filesByPath = new Map<string, SdCardFile>()
+      const filesByPath = new Map<string, PrinterFile>()
 
       for (const directory of normalizedDirs) {
         let entries: Pick<FileInfo, 'name' | 'size' | 'rawModifiedAt' | 'isFile'>[]
@@ -135,6 +142,7 @@ export class BambuFtpsClient {
               path: filePath,
               size: entry.size,
               modifiedAt: entry.rawModifiedAt,
+              storage: 'usb',
             })
           }
         }
@@ -146,7 +154,7 @@ export class BambuFtpsClient {
     })
   }
 
-  async listTimelapses(directory = DEFAULT_TIMELAPSE_DIRECTORY): Promise<SdCardFile[]> {
+  async listTimelapses(directory = DEFAULT_TIMELAPSE_DIRECTORY): Promise<PrinterFile[]> {
     const normalizedDir = normalizeDirectory(directory)
 
     return this.withClient(async (client) => {
@@ -167,6 +175,7 @@ export class BambuFtpsClient {
           path: joinRemotePath(normalizedDir, entry.name),
           size: entry.size,
           modifiedAt: entry.rawModifiedAt,
+          storage: 'usb' as const,
         }))
     })
   }
