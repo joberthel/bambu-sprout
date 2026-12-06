@@ -1,4 +1,5 @@
 import type { BridgeLike, FtpsLike } from '../src/server.js'
+import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
@@ -121,7 +122,7 @@ describe('buildServer', () => {
     await app.close()
   })
 
-  it('proxies camera fMP4 stream and returns 502 on upstream failure', async () => {
+  it('proxies camera fMP4 stream with AbortSignal and returns 502 on upstream failure', async () => {
     const bridge = createFakeBridge()
     const ftps = createFakeFtps()
     const fetchImpl = vi.fn()
@@ -130,6 +131,7 @@ describe('buildServer', () => {
         headers: { 'content-type': 'video/mp4' },
       }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
 
     const app = await buildServer({
       bridge,
@@ -141,10 +143,237 @@ describe('buildServer', () => {
     const okRes = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
     expect(okRes.statusCode).toBe(200)
     expect(okRes.headers['content-type']).toContain('video/mp4')
+    expect(okRes.headers['cache-control']).toBe('no-store')
     expect(okRes.body).toBe('mp4-bytes')
 
-    const failRes = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
-    expect(failRes.statusCode).toBe(502)
+    const [firstUrl, firstInit] = fetchImpl.mock.calls[0] as [URL, RequestInit]
+    expect(firstUrl.toString()).toBe('http://127.0.0.1:1984/api/stream.mp4?src=bambu')
+    expect(firstInit.signal).toBeInstanceOf(AbortSignal)
+    expect(firstInit.signal?.aborted).toBe(false)
+
+    const badStatusRes = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
+    expect(badStatusRes.statusCode).toBe(502)
+    expect(badStatusRes.json()).toEqual({ error: 'Camera stream unavailable' })
+
+    const networkErrRes = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
+    expect(networkErrRes.statusCode).toBe(502)
+    expect(networkErrRes.json()).toEqual({ error: 'Camera stream unavailable' })
+
+    await app.close()
+  })
+
+  it('returns 504 and aborts upstream fetch when camera stream times out', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    let capturedSignal: AbortSignal | undefined
+
+    const fetchImpl = vi.fn((_input: URL | RequestInfo, init?: RequestInit) => {
+      capturedSignal = init?.signal ?? undefined
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason ?? new Error('Aborted'))
+        }, { once: true })
+      })
+    })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 30,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const res = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
+    expect(res.statusCode).toBe(504)
+    expect(res.json()).toEqual({ error: 'Camera stream timed out' })
+    expect(capturedSignal?.aborted).toBe(true)
+
+    await app.close()
+  })
+
+  it('aborts upstream camera stream fetch when client disconnects before or during streaming', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+
+    // Case 1: client disconnects while upstream fetch is pending
+    let pendingFetchStarted!: () => void
+    const pendingFetchReady = new Promise<void>((resolve) => {
+      pendingFetchStarted = resolve
+    })
+    let pendingSignalAborted!: () => void
+    const pendingAbortedPromise = new Promise<void>((resolve) => {
+      pendingSignalAborted = resolve
+    })
+
+    // Case 2: client disconnects after stream starts delivering chunks
+    let streamSignalAborted!: () => void
+    const streamAbortedPromise = new Promise<void>((resolve) => {
+      streamSignalAborted = resolve
+    })
+    let streamCancelled!: () => void
+    const streamCancelledPromise = new Promise<void>((resolve) => {
+      streamCancelled = resolve
+    })
+
+    let callIndex = 0
+    const fetchImpl = vi.fn((_input: URL | RequestInfo, init?: RequestInit) => {
+      callIndex += 1
+      if (callIndex === 1) {
+        pendingFetchStarted()
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            pendingSignalAborted()
+            reject(init.signal?.reason ?? new Error('Aborted'))
+          }, { once: true })
+        })
+      }
+
+      init?.signal?.addEventListener('abort', () => {
+        streamSignalAborted()
+      }, { once: true })
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([0x00, 0x00, 0x00, 0x18]))
+        },
+        cancel() {
+          streamCancelled()
+        },
+      })
+
+      return Promise.resolve(new Response(body, {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      }))
+    })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 5_000,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    // Disconnect while fetch is still pending
+    const req1 = http.get(`${address}/api/camera/stream.mp4`)
+    req1.on('error', () => {})
+    await pendingFetchReady
+    req1.destroy()
+    await pendingAbortedPromise
+
+    // Disconnect mid-stream after receiving initial bytes
+    await new Promise<void>((resolve) => {
+      const req2 = http.get(`${address}/api/camera/stream.mp4`, (res) => {
+        res.once('data', () => {
+          req2.destroy()
+          resolve()
+        })
+      })
+      req2.on('error', () => {})
+    })
+
+    await Promise.all([streamAbortedPromise, streamCancelledPromise])
+
+    await app.close()
+  })
+
+  it('proxies camera snapshot JPEG and handles upstream errors and timeouts', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    const jpegBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+
+    let timeoutSignal: AbortSignal | undefined
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response(jpegBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      .mockImplementationOnce((_input: URL | RequestInfo, init?: RequestInit) => {
+        timeoutSignal = init?.signal ?? undefined
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(init.signal?.reason ?? new Error('Aborted'))
+          }, { once: true })
+        })
+      })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 30,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const okRes = await app.inject({ method: 'GET', url: '/api/camera/snapshot.jpg' })
+    expect(okRes.statusCode).toBe(200)
+    expect(okRes.headers['content-type']).toBe('image/jpeg')
+    expect(okRes.headers['cache-control']).toBe('no-store')
+    expect(okRes.rawPayload).toEqual(Buffer.from(jpegBytes))
+
+    const [snapUrl, snapInit] = fetchImpl.mock.calls[0] as [URL, RequestInit]
+    expect(snapUrl.toString()).toBe('http://127.0.0.1:1984/api/frame.jpeg?src=bambu')
+    expect(snapInit.signal).toBeInstanceOf(AbortSignal)
+
+    const badStatusRes = await app.inject({ method: 'GET', url: '/api/camera/snapshot.jpg' })
+    expect(badStatusRes.statusCode).toBe(502)
+    expect(badStatusRes.json()).toEqual({ error: 'Camera snapshot unavailable' })
+
+    const networkErrRes = await app.inject({ method: 'GET', url: '/api/camera/snapshot.jpg' })
+    expect(networkErrRes.statusCode).toBe(502)
+    expect(networkErrRes.json()).toEqual({ error: 'Camera snapshot unavailable' })
+
+    const timeoutRes = await app.inject({ method: 'GET', url: '/api/camera/snapshot.jpg' })
+    expect(timeoutRes.statusCode).toBe(504)
+    expect(timeoutRes.json()).toEqual({ error: 'Camera snapshot timed out' })
+    expect(timeoutSignal?.aborted).toBe(true)
+
+    await app.close()
+  })
+
+  it('aborts upstream camera snapshot fetch when client disconnects', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+
+    let disconnectFetchStarted!: () => void
+    const disconnectFetchReady = new Promise<void>((resolve) => {
+      disconnectFetchStarted = resolve
+    })
+    let disconnectSignalAborted!: () => void
+    const disconnectAbortedPromise = new Promise<void>((resolve) => {
+      disconnectSignalAborted = resolve
+    })
+
+    const fetchImpl = vi.fn((_input: URL | RequestInfo, init?: RequestInit) => {
+      disconnectFetchStarted()
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          disconnectSignalAborted()
+          reject(init.signal?.reason ?? new Error('Aborted'))
+        }, { once: true })
+      })
+    })
+
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      cameraTimeoutMs: 5_000,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+    const req = http.get(`${address}/api/camera/snapshot.jpg`)
+    req.on('error', () => {})
+    await disconnectFetchReady
+    req.destroy()
+    await disconnectAbortedPromise
 
     await app.close()
   })
