@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Existing release version to build and publish images for (e.g. 1.0.0). Leave empty to only run release-please.'
+        description: Existing release version to build and publish images for (e.g. 1.0.0). Leave empty to only run release-please.
         required: false
         type: string
 
