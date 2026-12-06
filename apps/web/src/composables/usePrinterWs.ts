@@ -20,6 +20,11 @@ export interface HmsAlert {
   message: string
 }
 
+export interface ServerMeta {
+  readOnly: boolean
+  mock: boolean
+}
+
 export interface PrinterTelemetry {
   connected: boolean
   updatedAt: string | null
@@ -38,9 +43,29 @@ export interface PrinterTelemetry {
   chamberFanSpeed: number
   speedLevel: 1 | 2 | 3 | 4
   stageCurrent: number
+  stageLabel: string
+  chamberLightOn: boolean
+  jobName: string
+  nozzleType: string
+  nozzleDiameter: string
+  wifiSignal: string
   hms: HmsAlert[]
   ams: AmsUnitState[]
 }
+
+interface WsStateMessage {
+  type?: string
+  data?: PrinterTelemetry
+  meta?: Partial<ServerMeta>
+}
+
+interface HealthResponse {
+  readOnly?: unknown
+  mock?: unknown
+}
+
+const INITIAL_RECONNECT_DELAY_MS = 1000
+const MAX_RECONNECT_DELAY_MS = 15_000
 
 const initialTelemetry: PrinterTelemetry = {
   connected: false,
@@ -59,7 +84,13 @@ const initialTelemetry: PrinterTelemetry = {
   auxFanSpeed: 0,
   chamberFanSpeed: 0,
   speedLevel: 2,
-  stageCurrent: 0,
+  stageCurrent: -1,
+  stageLabel: 'Idle',
+  chamberLightOn: false,
+  jobName: '',
+  nozzleType: '',
+  nozzleDiameter: '',
+  wifiSignal: '',
   hms: [],
   ams: [],
 }
@@ -67,54 +98,142 @@ const initialTelemetry: PrinterTelemetry = {
 export function usePrinterWs() {
   const telemetry = ref<PrinterTelemetry>({ ...initialTelemetry })
   const wsConnected = ref(false)
+  const reconnecting = ref(false)
+  const serverMeta = ref<ServerMeta>({ readOnly: false, mock: false })
 
   let socket: WebSocket | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  let reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
+  let healthAbortController: AbortController | null = null
   let disposed = false
+
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+  }
+
+  function applyMeta(meta: Partial<ServerMeta> | undefined): void {
+    if (!meta)
+      return
+    if (typeof meta.readOnly === 'boolean' && typeof meta.mock === 'boolean') {
+      serverMeta.value = {
+        readOnly: meta.readOnly,
+        mock: meta.mock,
+      }
+    }
+  }
+
+  async function fetchServerMeta(): Promise<void> {
+    healthAbortController = new AbortController()
+    try {
+      const response = await fetch('/api/health', {
+        signal: healthAbortController.signal,
+      })
+      if (!response.ok)
+        return
+      const data = await response.json() as HealthResponse
+      if (typeof data.readOnly === 'boolean' && typeof data.mock === 'boolean') {
+        serverMeta.value = {
+          readOnly: data.readOnly,
+          mock: data.mock,
+        }
+      }
+    }
+    catch {
+      // Ignore network/abort errors; WebSocket handshake also provides metadata
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (disposed || reconnectTimer !== null)
+      return
+    reconnecting.value = true
+    const delay = reconnectDelayMs
+    reconnectDelayMs = Math.min(reconnectDelayMs * 2, MAX_RECONNECT_DELAY_MS)
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      connect()
+    }, delay)
+  }
 
   function connect(): void {
     if (disposed)
       return
+    if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING))
+      return
+
+    clearReconnectTimer()
 
     const protocol = window.location.protocol === 'https:'
       ? 'wss:'
       : 'ws:'
-    socket = new WebSocket(`${protocol}//${window.location.host}/ws`)
+    const currentSocket = new WebSocket(`${protocol}//${window.location.host}/ws`)
+    socket = currentSocket
 
-    socket.addEventListener('open', () => {
+    currentSocket.addEventListener('open', () => {
+      if (disposed || socket !== currentSocket)
+        return
       wsConnected.value = true
+      reconnecting.value = false
+      reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
     })
 
-    socket.addEventListener('message', (event) => {
+    currentSocket.addEventListener('message', (event) => {
+      if (disposed || socket !== currentSocket)
+        return
       try {
-        const message = JSON.parse(String(event.data)) as { type?: string, data?: PrinterTelemetry }
+        const message = JSON.parse(String(event.data)) as WsStateMessage
         if (message.type === 'state' && message.data)
           telemetry.value = message.data
+        applyMeta(message.meta)
       }
       catch {
         // Ignore malformed payloads
       }
     })
 
-    socket.addEventListener('close', () => {
+    currentSocket.addEventListener('close', () => {
+      if (socket !== currentSocket)
+        return
       wsConnected.value = false
-      if (!disposed) {
-        reconnectTimer = setTimeout(connect, 3000)
-      }
+      socket = null
+      if (!disposed)
+        scheduleReconnect()
     })
   }
 
-  onMounted(connect)
+  function handleVisibilityChange(): void {
+    if (disposed || document.visibilityState !== 'visible')
+      return
+    if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+      clearReconnectTimer()
+      reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS
+      reconnecting.value = true
+      connect()
+    }
+  }
+
+  onMounted(() => {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    void fetchServerMeta()
+    connect()
+  })
 
   onBeforeUnmount(() => {
     disposed = true
-    if (reconnectTimer)
-      clearTimeout(reconnectTimer)
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+    clearReconnectTimer()
+    healthAbortController?.abort()
     socket?.close()
+    socket = null
   })
 
   return {
     telemetry,
     wsConnected,
+    reconnecting,
+    serverMeta,
   }
 }
