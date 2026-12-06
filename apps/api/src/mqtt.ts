@@ -12,6 +12,57 @@ export type TemperatureTarget = 'nozzle' | 'bed'
 export type FanTarget = 'part' | 'aux' | 'chamber'
 export type JogAxis = 'X' | 'Y' | 'Z'
 
+export interface StartPrintOptions {
+  filePath: string
+  plateNumber?: number
+  bedLeveling?: boolean
+  flowCalibration?: boolean
+  timelapse?: boolean
+  useAms?: boolean
+  amsMapping?: number[]
+}
+
+const PRINT_FILE_EXTENSION = /\.(?:3mf|gcode)$/i
+const THREE_MF_EXTENSION = /\.3mf$/i
+const UNSAFE_PRINT_PATH_CHARS = /[\\?#:"<>|%]/
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1F || code === 0x7F)
+      return true
+  }
+  return false
+}
+
+export function normalizePrintFilePath(rawPath: string): string | null {
+  const trimmed = rawPath.trim()
+  if (trimmed.length === 0 || trimmed.length > 512)
+    return null
+  if (hasControlChar(trimmed) || UNSAFE_PRINT_PATH_CHARS.test(trimmed))
+    return null
+  if (trimmed.includes('//'))
+    return null
+
+  const withoutLeadingSlash = trimmed.startsWith('/')
+    ? trimmed.slice(1)
+    : trimmed
+  if (withoutLeadingSlash.length === 0 || withoutLeadingSlash.endsWith('/'))
+    return null
+
+  const segments = withoutLeadingSlash.split('/')
+  for (const segment of segments) {
+    if (segment.length === 0 || segment.startsWith('.') || segment.includes('..'))
+      return null
+  }
+
+  const basename = segments.at(-1)
+  if (!basename || !PRINT_FILE_EXTENSION.test(basename))
+    return null
+
+  return segments.join('/')
+}
+
 const DEFAULT_JOG_FEEDRATE: Record<JogAxis, number> = {
   X: 3000,
   Y: 3000,
@@ -677,6 +728,43 @@ export class BambuBridge extends EventEmitter {
 
   home(): void {
     this.sendGcode('G28\n')
+  }
+
+  startPrint(options: StartPrintOptions): void {
+    const normalizedPath = normalizePrintFilePath(options.filePath)
+    if (!normalizedPath)
+      throw new TypeError('Invalid print file path')
+
+    const basename = normalizedPath.split('/').at(-1) ?? normalizedPath
+    const isThreeMf = THREE_MF_EXTENSION.test(basename)
+    const plateNumber = Math.max(1, Math.min(32, Math.round(options.plateNumber ?? 1)))
+    const useAms = options.useAms ?? true
+    const amsMapping = options.amsMapping !== undefined
+      ? [...options.amsMapping]
+      : (useAms
+          ? [0]
+          : [])
+
+    // Bambu LAN project_file expects a single normalized relative path after ftp:// (no double slashes).
+    // For .3mf archives, param targets the sliced plate inside the archive; for raw .gcode, param is the file path.
+    this.publishCommand({
+      print: {
+        sequence_id: this.nextSequenceId(),
+        command: 'project_file',
+        param: isThreeMf
+          ? `Metadata/plate_${plateNumber}.gcode`
+          : normalizedPath,
+        subtask_name: basename,
+        url: `ftp://${normalizedPath}`,
+        bed_leveling: options.bedLeveling ?? true,
+        flow_cali: options.flowCalibration ?? false,
+        vibration_cali: true,
+        layer_inspect: false,
+        timelapse: options.timelapse ?? false,
+        use_ams: useAms,
+        ams_mapping: amsMapping,
+      },
+    })
   }
 
   sendGcode(param: string): void {

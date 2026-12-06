@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
 import type { SdCardFile } from './ftps.js'
-import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, TemperatureTarget } from './mqtt.js'
+import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -15,9 +15,9 @@ import { config as loadDotenv } from 'dotenv'
 import Fastify from 'fastify'
 import { z } from 'zod'
 import { parseEnv } from './env.js'
-import { BambuFtpsClient } from './ftps.js'
+import { BambuFtpsClient, isFtpNotFoundError, isValidTimelapseFilename } from './ftps.js'
 import { MockBambuBridge, MockFtpsClient } from './mock.js'
-import { BambuBridge } from './mqtt.js'
+import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
 
 export interface BridgeLike {
   getState: () => PrinterState
@@ -32,6 +32,7 @@ export interface BridgeLike {
   setFanSpeed: (fan: FanTarget, percent: number) => void
   jog: (axis: JogAxis, distance: number, feedrate?: number) => void
   home: () => void
+  startPrint: (options: StartPrintOptions) => void
   sendGcode: (param: string) => void
 }
 
@@ -41,8 +42,9 @@ export interface ConnectableBridge extends BridgeLike {
 }
 
 export interface FtpsLike {
-  listPrintFiles: (directory?: string) => Promise<SdCardFile[]>
+  listPrintFiles: (directory?: string | readonly string[]) => Promise<SdCardFile[]>
   listTimelapses: (directory?: string) => Promise<SdCardFile[]>
+  streamTimelapse: (filename: string, directory?: string) => Promise<Readable>
 }
 
 export interface ServerOptions {
@@ -154,6 +156,19 @@ const speedBodySchema = z.object({
 
 const gcodeBodySchema = z.object({
   gcode: z.string().min(1).max(2048),
+})
+
+const startPrintBodySchema = z.object({
+  filePath: z.string().min(1).max(512).refine(
+    value => normalizePrintFilePath(value) !== null,
+    { message: 'Invalid print file path' },
+  ),
+  plateNumber: z.number().int().min(1).max(32).default(1),
+  bedLeveling: z.boolean().default(true),
+  flowCalibration: z.boolean().default(false),
+  timelapse: z.boolean().default(false),
+  useAms: z.boolean().default(true),
+  amsMapping: z.array(z.number().int().min(-1).max(15)).max(16).optional(),
 })
 
 const temperatureBodySchema = z.discriminatedUnion('target', [
@@ -397,6 +412,29 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     })
   })
 
+  app.post('/api/printer/print', async (request, reply) => {
+    const parsed = startPrintBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid print start payload' })
+
+    if (isAxisMoveBlocked(options.bridge.getState().gcodeState))
+      return reply.code(409).send({ error: 'Cannot start a print while another job is active or state is unknown' })
+
+    return runPrinterCommand(reply, () => {
+      options.bridge.startPrint({
+        filePath: parsed.data.filePath,
+        plateNumber: parsed.data.plateNumber,
+        bedLeveling: parsed.data.bedLeveling,
+        flowCalibration: parsed.data.flowCalibration,
+        timelapse: parsed.data.timelapse,
+        useAms: parsed.data.useAms,
+        ...(parsed.data.amsMapping !== undefined
+          ? { amsMapping: parsed.data.amsMapping }
+          : {}),
+      })
+    })
+  })
+
   app.post('/api/printer/gcode', async (request, reply) => {
     const parsed = gcodeBodySchema.safeParse(request.body)
     if (!parsed.success)
@@ -419,12 +457,82 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     })
   }
 
-  app.get('/api/files', async () => {
-    const [prints, timelapses] = await Promise.all([
-      options.ftps.listPrintFiles(),
-      options.ftps.listTimelapses(),
-    ])
-    return { prints, timelapses }
+  app.get('/api/files', async (_request, reply) => {
+    try {
+      const [prints, timelapses] = await Promise.all([
+        options.ftps.listPrintFiles(),
+        options.ftps.listTimelapses(),
+      ])
+      return { prints, timelapses }
+    }
+    catch (err) {
+      app.log.warn({ err }, 'Failed to read files from printer storage')
+      return reply.code(502).send({ error: 'Failed to read files from printer storage' })
+    }
+  })
+
+  app.get('/api/timelapses/:name', async (request, reply) => {
+    const params = request.params as { name?: string }
+    const query = request.query as { download?: string }
+    const name = params.name ?? ''
+    const rawPathWithoutQuery = request.url.split('?')[0] ?? ''
+    const rawNameSegment = rawPathWithoutQuery.slice('/api/timelapses/'.length)
+    const hasEncodedTraversal = /%(?:2e|2f|5c|00)/i.test(rawNameSegment)
+
+    if (hasEncodedTraversal || !isValidTimelapseFilename(name))
+      return reply.code(400).send({ error: 'Invalid timelapse filename' })
+
+    let clientDisconnected = false
+    let activeStream: Readable | null = null
+    const onClientClose = (): void => {
+      if (reply.raw.writableEnded)
+        return
+      clientDisconnected = true
+      if (activeStream && !activeStream.destroyed)
+        activeStream.destroy()
+    }
+    reply.raw.once('close', onClientClose)
+
+    let stream: Readable
+    try {
+      stream = await options.ftps.streamTimelapse(name)
+    }
+    catch (err) {
+      reply.raw.off('close', onClientClose)
+      if (clientDisconnected) {
+        reply.hijack()
+        return
+      }
+      if (isFtpNotFoundError(err))
+        return reply.code(404).send({ error: 'Timelapse not found' })
+      app.log.warn({ err }, 'Failed to stream timelapse from printer')
+      return reply.code(502).send({ error: 'Failed to stream timelapse from printer' })
+    }
+
+    activeStream = stream
+    if (clientDisconnected) {
+      reply.raw.off('close', onClientClose)
+      if (!stream.destroyed)
+        stream.destroy()
+      reply.hijack()
+      return
+    }
+
+    const detachClose = (): void => {
+      reply.raw.off('close', onClientClose)
+    }
+    stream.once('close', detachClose)
+    stream.once('end', detachClose)
+    stream.once('error', detachClose)
+
+    const disposition = query.download === '1'
+      ? 'attachment'
+      : 'inline'
+
+    reply.header('content-type', 'video/mp4')
+    reply.header('content-disposition', `${disposition}; filename="${name}"`)
+    reply.header('cache-control', 'private, max-age=300')
+    return reply.send(stream)
   })
 
   app.get('/api/camera/stream.mp4', async (_request, reply) => {

@@ -1,9 +1,14 @@
+import type { Readable } from 'node:stream'
 import type { SdCardFile } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
-import type { FanTarget, JogAxis, PrinterState, SpeedLevel, TemperatureTarget } from './mqtt.js'
+import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
+import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
+import { Readable as NodeReadable } from 'node:stream'
+import { FtpsNotFoundError, isValidTimelapseFilename } from './ftps.js'
 import { resolveHmsEntries } from './hms.js'
+import { normalizePrintFilePath } from './mqtt.js'
 import { resolveStageLabel } from './stages.js'
 
 export interface MockBridgeOptions {
@@ -137,6 +142,7 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
   private timer: ReturnType<typeof setInterval> | null = null
   private chamberLightMode: 'on' | 'off' = 'on'
   private lastGcode: string | null = null
+  private lastStartPrint: StartPrintOptions | null = null
 
   constructor(options: MockBridgeOptions = {}) {
     super()
@@ -160,6 +166,12 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
 
   getLastGcode(): string | null {
     return this.lastGcode
+  }
+
+  getLastStartPrint(): StartPrintOptions | null {
+    return this.lastStartPrint
+      ? structuredClone(this.lastStartPrint)
+      : null
   }
 
   connect(): void {
@@ -281,6 +293,29 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     this.emitState()
   }
 
+  startPrint(options: StartPrintOptions): void {
+    const normalizedPath = normalizePrintFilePath(options.filePath)
+    if (!normalizedPath)
+      throw new TypeError('Invalid print file path')
+
+    const basename = normalizedPath.split('/').at(-1) ?? normalizedPath
+    this.lastStartPrint = {
+      ...options,
+      filePath: normalizedPath,
+    }
+    this.state.gcodeState = 'PREPARE'
+    this.state.jobName = basename
+    this.state.progressPercent = 0
+    this.state.layerNum = 0
+    this.state.totalLayerNum = 250
+    this.state.remainingMinutes = 45
+    this.state.nozzleTargetTemp = 220
+    this.state.bedTargetTemp = 60
+    this.state.stageCurrent = 1
+    this.state.stageLabel = resolveStageLabel(1)
+    this.emitState()
+  }
+
   sendGcode(param: string): void {
     this.lastGcode = param
     const lines = param.split(/\r?\n/)
@@ -349,12 +384,19 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     this.state.nozzleTemp = stepTemperature(this.state.nozzleTemp, this.state.nozzleTargetTemp, 5)
     this.state.bedTemp = stepTemperature(this.state.bedTemp, this.state.bedTargetTemp, 2)
 
-    const targetChamberTemp = this.state.gcodeState === 'RUNNING' || this.state.gcodeState === 'PAUSE'
+    const targetChamberTemp = this.state.gcodeState === 'RUNNING'
+      || this.state.gcodeState === 'PREPARE'
+      || this.state.gcodeState === 'PAUSE'
       ? 34
       : AMBIENT_TEMP
     this.state.chamberTemp = stepTemperature(this.state.chamberTemp, targetChamberTemp, 0.5)
 
-    if (this.state.gcodeState === 'RUNNING') {
+    if (this.state.gcodeState === 'PREPARE') {
+      this.state.gcodeState = 'RUNNING'
+      this.state.stageCurrent = 0
+      this.state.stageLabel = resolveStageLabel(0)
+    }
+    else if (this.state.gcodeState === 'RUNNING') {
       this.state.progressPercent = Math.min(100, this.state.progressPercent + 1)
       this.state.layerNum = Math.min(
         this.state.totalLayerNum,
@@ -385,19 +427,26 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
   }
 }
 
-const SAMPLE_PRINT_FILES: ReadonlyArray<Omit<SdCardFile, 'path'>> = [
+interface SamplePrintEntry extends Omit<SdCardFile, 'path'> {
+  defaultDir: string
+}
+
+const SAMPLE_PRINT_FILES: ReadonlyArray<SamplePrintEntry> = [
   {
     name: '3DBenchy_PLA_18m.3mf',
+    defaultDir: '/',
     size: 1_842_910,
     modifiedAt: '2026-04-01T14:20:00.000Z',
   },
   {
     name: 'Gridfinity_2x3_Bin.3mf',
+    defaultDir: '/cache',
     size: 4_521_088,
     modifiedAt: '2026-04-02T09:10:00.000Z',
   },
   {
     name: 'Cable_Clip_PETG.gcode',
+    defaultDir: '/model',
     size: 742_155,
     modifiedAt: '2026-04-03T18:45:00.000Z',
   },
@@ -416,26 +465,88 @@ const SAMPLE_TIMELAPSE_FILES: ReadonlyArray<Omit<SdCardFile, 'path'>> = [
   },
 ]
 
+// Minimal ISO Base Media File Format (MP4 ftyp box) bytes for mock streaming & tests.
+const SAMPLE_TIMELAPSE_MP4_BYTES = Buffer.from([
+  0x00,
+  0x00,
+  0x00,
+  0x18,
+  0x66,
+  0x74,
+  0x79,
+  0x70,
+  0x69,
+  0x73,
+  0x6F,
+  0x6D,
+  0x00,
+  0x00,
+  0x02,
+  0x00,
+  0x69,
+  0x73,
+  0x6F,
+  0x6D,
+  0x6D,
+  0x70,
+  0x34,
+  0x31,
+])
+
 function normalizeDirectory(directory: string): string {
-  return directory.endsWith('/')
-    ? directory.slice(0, -1)
-    : directory
+  const trimmed = directory.trim().replace(/\/+$/g, '')
+  if (trimmed.length === 0 || trimmed === '/')
+    return '/'
+  return trimmed.startsWith('/')
+    ? trimmed
+    : `/${trimmed}`
+}
+
+function joinMockPath(directory: string, filename: string): string {
+  const normalized = normalizeDirectory(directory)
+  return normalized === '/'
+    ? `/${filename}`
+    : `${normalized}/${filename}`
 }
 
 export class MockFtpsClient implements FtpsLike {
-  async listPrintFiles(directory = '/'): Promise<SdCardFile[]> {
-    const prefix = normalizeDirectory(directory)
-    return SAMPLE_PRINT_FILES.map(file => ({
-      ...file,
-      path: `${prefix}/${file.name}`,
-    }))
+  async listPrintFiles(directory?: string | readonly string[]): Promise<SdCardFile[]> {
+    if (typeof directory === 'string') {
+      const normalized = normalizeDirectory(directory)
+      return SAMPLE_PRINT_FILES.map(({ defaultDir: _dir, ...file }) => ({
+        ...file,
+        path: joinMockPath(normalized, file.name),
+      }))
+    }
+
+    const allowedDirs = directory
+      ? new Set(directory.map(normalizeDirectory))
+      : null
+
+    return SAMPLE_PRINT_FILES
+      .filter(file => !allowedDirs || allowedDirs.has(file.defaultDir))
+      .map(({ defaultDir, ...file }) => ({
+        ...file,
+        path: joinMockPath(defaultDir, file.name),
+      }))
   }
 
   async listTimelapses(directory = '/timelapse'): Promise<SdCardFile[]> {
-    const prefix = normalizeDirectory(directory)
+    const normalized = normalizeDirectory(directory)
     return SAMPLE_TIMELAPSE_FILES.map(file => ({
       ...file,
-      path: `${prefix}/${file.name}`,
+      path: joinMockPath(normalized, file.name),
     }))
+  }
+
+  async streamTimelapse(filename: string): Promise<Readable> {
+    if (!isValidTimelapseFilename(filename))
+      throw new Error('Invalid timelapse filename')
+
+    const match = SAMPLE_TIMELAPSE_FILES.find(file => file.name === filename)
+    if (!match)
+      throw new FtpsNotFoundError(filename)
+
+    return NodeReadable.from([SAMPLE_TIMELAPSE_MP4_BYTES])
   }
 }
