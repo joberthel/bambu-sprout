@@ -3,6 +3,7 @@ import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
 import type { SdCardFile } from './ftps.js'
 import type { PrinterState, SpeedLevel } from './mqtt.js'
+import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -50,6 +51,7 @@ export interface ServerOptions {
   readOnly?: boolean
   mock?: boolean
   wsHeartbeatMs?: number
+  cameraTimeoutMs?: number
 }
 
 export interface ShutdownTarget {
@@ -63,6 +65,7 @@ export interface ShutdownOptions {
 }
 
 const DEFAULT_WS_HEARTBEAT_MS = 30_000
+const DEFAULT_CAMERA_TIMEOUT_MS = 10_000
 
 export function registerShutdownHandlers(
   app: Pick<FastifyInstance, 'close'>,
@@ -159,6 +162,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     && options.wsHeartbeatMs > 0
     ? options.wsHeartbeatMs
     : DEFAULT_WS_HEARTBEAT_MS
+  const cameraTimeoutMs = options.cameraTimeoutMs !== undefined
+    && Number.isFinite(options.cameraTimeoutMs)
+    && options.cameraTimeoutMs > 0
+    ? options.cameraTimeoutMs
+    : DEFAULT_CAMERA_TIMEOUT_MS
   const sockets = new Set<WebSocket>()
   const socketAlive = new Map<WebSocket, boolean>()
 
@@ -288,17 +296,142 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { prints, timelapses }
   })
 
-  app.get('/api/camera/stream.mp4', async (_request, reply) => {
+  app.get('/api/camera/stream.mp4', async (request, reply) => {
     const streamUrl = new URL('/api/stream.mp4?src=bambu', options.go2rtcUrl)
-    const upstream = await fetchImpl(streamUrl)
+    const controller = new AbortController()
+    let timedOut = false
+    let clientDisconnected = false
+    let upstreamStream: Readable | null = null
 
-    if (!upstream.ok || !upstream.body)
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error('Camera stream timeout'))
+    }, cameraTimeoutMs)
+    timeoutHandle.unref()
+
+    const cleanupListeners = (): void => {
+      request.raw.off('close', onClientClose)
+      reply.raw.off('close', onClientClose)
+    }
+
+    function onClientClose(): void {
+      if (reply.raw.writableEnded || clientDisconnected)
+        return
+      clientDisconnected = true
+      clearTimeout(timeoutHandle)
+      cleanupListeners()
+      controller.abort(new Error('Client disconnected'))
+      if (upstreamStream && !upstreamStream.destroyed)
+        upstreamStream.destroy()
+    }
+
+    request.raw.on('close', onClientClose)
+    reply.raw.on('close', onClientClose)
+
+    let upstream: Response
+    try {
+      upstream = await fetchImpl(streamUrl, { signal: controller.signal })
+    }
+    catch {
+      clearTimeout(timeoutHandle)
+      cleanupListeners()
+      if (clientDisconnected) {
+        reply.hijack()
+        return
+      }
+      if (timedOut)
+        return reply.code(504).send({ error: 'Camera stream timed out' })
       return reply.code(502).send({ error: 'Camera stream unavailable' })
+    }
+
+    clearTimeout(timeoutHandle)
+
+    if (clientDisconnected) {
+      cleanupListeners()
+      await upstream.body?.cancel().catch(() => undefined)
+      reply.hijack()
+      return
+    }
+
+    if (!upstream.ok || !upstream.body) {
+      cleanupListeners()
+      await upstream.body?.cancel().catch(() => undefined)
+      return reply.code(502).send({ error: 'Camera stream unavailable' })
+    }
 
     const contentType = upstream.headers.get('content-type') ?? 'video/mp4'
     reply.header('content-type', contentType)
     reply.header('cache-control', 'no-store')
-    return reply.send(Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]))
+
+    const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0])
+    upstreamStream = nodeStream
+    nodeStream.once('close', cleanupListeners)
+    nodeStream.once('end', cleanupListeners)
+    nodeStream.once('error', cleanupListeners)
+
+    return reply.send(nodeStream)
+  })
+
+  app.get('/api/camera/snapshot.jpg', async (request, reply) => {
+    const snapshotUrl = new URL('/api/frame.jpeg?src=bambu', options.go2rtcUrl)
+    const controller = new AbortController()
+    let timedOut = false
+    let clientDisconnected = false
+
+    const timeoutHandle = setTimeout(() => {
+      timedOut = true
+      controller.abort(new Error('Camera snapshot timeout'))
+    }, cameraTimeoutMs)
+    timeoutHandle.unref()
+
+    const cleanupListeners = (): void => {
+      request.raw.off('close', onClientClose)
+      reply.raw.off('close', onClientClose)
+    }
+
+    function onClientClose(): void {
+      if (reply.raw.writableEnded || clientDisconnected)
+        return
+      clientDisconnected = true
+      clearTimeout(timeoutHandle)
+      cleanupListeners()
+      controller.abort(new Error('Client disconnected'))
+    }
+
+    request.raw.on('close', onClientClose)
+    reply.raw.on('close', onClientClose)
+
+    try {
+      const upstream = await fetchImpl(snapshotUrl, { signal: controller.signal })
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => undefined)
+        return reply.code(502).send({ error: 'Camera snapshot unavailable' })
+      }
+
+      const imageBuffer = Buffer.from(await upstream.arrayBuffer())
+      if (clientDisconnected) {
+        reply.hijack()
+        return
+      }
+
+      const contentType = upstream.headers.get('content-type') ?? 'image/jpeg'
+      reply.header('content-type', contentType)
+      reply.header('cache-control', 'no-store')
+      return reply.send(imageBuffer)
+    }
+    catch {
+      if (clientDisconnected) {
+        reply.hijack()
+        return
+      }
+      if (timedOut)
+        return reply.code(504).send({ error: 'Camera snapshot timed out' })
+      return reply.code(502).send({ error: 'Camera snapshot unavailable' })
+    }
+    finally {
+      clearTimeout(timeoutHandle)
+      cleanupListeners()
+    }
   })
 
   app.get('/ws', { websocket: true }, (socket) => {
