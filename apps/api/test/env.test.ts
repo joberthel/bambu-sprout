@@ -74,6 +74,18 @@ describe('parseEnv', () => {
     expect(env.BAMBU_ACCESS_CODE).toBe('')
   })
 
+  it('trims printer credentials on parse', () => {
+    const env = parseEnv({
+      BAMBU_IP: '  192.168.1.50  ',
+      BAMBU_SERIAL: ' 01P00A123456789\n',
+      BAMBU_ACCESS_CODE: '\t12345678 ',
+    })
+
+    expect(env.BAMBU_IP).toBe('192.168.1.50')
+    expect(env.BAMBU_SERIAL).toBe('01P00A123456789')
+    expect(env.BAMBU_ACCESS_CODE).toBe('12345678')
+  })
+
   it('throws when required printer credentials are missing or blank in live mode', () => {
     expect(() => parseEnv({})).toThrow()
     expect(() => parseEnv({ BAMBU_MOCK: 'false' })).toThrow()

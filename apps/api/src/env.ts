@@ -20,30 +20,30 @@ export const envSchema = z.object({
   HOST: z.string().min(1).default('0.0.0.0'),
   BAMBU_MOCK: envBooleanSchema,
   BAMBU_READ_ONLY: envBooleanSchema,
-  BAMBU_IP: z.string().default(''),
-  BAMBU_SERIAL: z.string().default(''),
-  BAMBU_ACCESS_CODE: z.string().default(''),
+  BAMBU_IP: z.string().trim().default(''),
+  BAMBU_SERIAL: z.string().trim().default(''),
+  BAMBU_ACCESS_CODE: z.string().trim().default(''),
   GO2RTC_URL: z.string().url().default('http://127.0.0.1:1984'),
   PUBLIC_DIR: z.string().min(1).optional(),
 }).superRefine((data, ctx) => {
   if (data.BAMBU_MOCK)
     return
 
-  if (data.BAMBU_IP.trim().length === 0) {
+  if (data.BAMBU_IP.length === 0) {
     ctx.addIssue({
       code: 'custom',
       path: ['BAMBU_IP'],
       message: 'BAMBU_IP is required when BAMBU_MOCK is false',
     })
   }
-  if (data.BAMBU_SERIAL.trim().length === 0) {
+  if (data.BAMBU_SERIAL.length === 0) {
     ctx.addIssue({
       code: 'custom',
       path: ['BAMBU_SERIAL'],
       message: 'BAMBU_SERIAL is required when BAMBU_MOCK is false',
     })
   }
-  if (data.BAMBU_ACCESS_CODE.trim().length === 0) {
+  if (data.BAMBU_ACCESS_CODE.length === 0) {
     ctx.addIssue({
       code: 'custom',
       path: ['BAMBU_ACCESS_CODE'],

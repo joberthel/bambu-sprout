@@ -93,8 +93,11 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
 
   constructor(options: MockBridgeOptions = {}) {
     super()
-    this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS
-    this.state = createMockPrinterState(options.initialState)
+    const requestedInterval = options.tickIntervalMs
+    this.tickIntervalMs = requestedInterval !== undefined && Number.isFinite(requestedInterval) && requestedInterval > 0
+      ? requestedInterval
+      : DEFAULT_TICK_INTERVAL_MS
+    this.state = structuredClone(createMockPrinterState(options.initialState))
   }
 
   getState(): PrinterState {
@@ -135,11 +138,15 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
   }
 
   pause(): void {
+    if (this.state.gcodeState !== 'RUNNING' && this.state.gcodeState !== 'PREPARE')
+      return
     this.state.gcodeState = 'PAUSE'
     this.emitState()
   }
 
   resume(): void {
+    if (this.state.gcodeState !== 'PAUSE')
+      return
     this.state.gcodeState = 'RUNNING'
     this.emitState()
   }
@@ -182,7 +189,10 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
         const token = tokens.slice(1).find(item => item.startsWith(prefix))
         if (!token)
           return undefined
-        const parsed = Number(token.slice(prefix.length))
+        const raw = token.slice(prefix.length)
+        if (raw.length === 0)
+          return undefined
+        const parsed = Number(raw)
         if (!Number.isFinite(parsed))
           return undefined
         return parsed
@@ -244,6 +254,10 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
         this.state.layerNum = this.state.totalLayerNum
         this.state.nozzleTargetTemp = 0
         this.state.bedTargetTemp = 0
+        this.state.coolingFanSpeed = 0
+        this.state.auxFanSpeed = 0
+        this.state.chamberFanSpeed = 0
+        this.state.stageCurrent = -1
       }
     }
 

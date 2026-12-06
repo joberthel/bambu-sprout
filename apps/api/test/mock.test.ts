@@ -59,6 +59,10 @@ describe('mockBambuBridge', () => {
     expect(finished.remainingMinutes).toBe(0)
     expect(finished.nozzleTargetTemp).toBe(0)
     expect(finished.bedTargetTemp).toBe(0)
+    expect(finished.coolingFanSpeed).toBe(0)
+    expect(finished.auxFanSpeed).toBe(0)
+    expect(finished.chamberFanSpeed).toBe(0)
+    expect(finished.stageCurrent).toBe(-1)
 
     // Subsequent tick cools temperatures down toward ambient
     vi.advanceTimersByTime(1000)
@@ -110,6 +114,104 @@ describe('mockBambuBridge', () => {
     expect(stopped.stageCurrent).toBe(-1)
 
     expect(states).toHaveLength(6)
+  })
+
+  it('ignores pause/resume transitions from invalid states and allows pause from PREPARE', () => {
+    const idleBridge = new MockBambuBridge({
+      initialState: { gcodeState: 'IDLE' },
+    })
+    const idleListener = vi.fn()
+    idleBridge.on('state', idleListener)
+
+    idleBridge.pause()
+    idleBridge.resume()
+    expect(idleBridge.getState().gcodeState).toBe('IDLE')
+    expect(idleListener).not.toHaveBeenCalled()
+
+    const finishBridge = new MockBambuBridge({
+      initialState: { gcodeState: 'FINISH' },
+    })
+    const finishListener = vi.fn()
+    finishBridge.on('state', finishListener)
+
+    finishBridge.pause()
+    finishBridge.resume()
+    expect(finishBridge.getState().gcodeState).toBe('FINISH')
+    expect(finishListener).not.toHaveBeenCalled()
+
+    const prepareBridge = new MockBambuBridge({
+      initialState: { gcodeState: 'PREPARE' },
+    })
+    prepareBridge.resume()
+    expect(prepareBridge.getState().gcodeState).toBe('PREPARE')
+
+    prepareBridge.pause()
+    expect(prepareBridge.getState().gcodeState).toBe('PAUSE')
+
+    prepareBridge.resume()
+    expect(prepareBridge.getState().gcodeState).toBe('RUNNING')
+
+    const runningListener = vi.fn()
+    prepareBridge.on('state', runningListener)
+    prepareBridge.resume()
+    expect(runningListener).not.toHaveBeenCalled()
+  })
+
+  it('ignores malformed or empty G-code parameter values without zeroing targets', () => {
+    const bridge = new MockBambuBridge()
+    bridge.sendGcode('M104 S\nM140 S\nM106 P1 S\nM104 Snotanumber\nM106 P S128')
+
+    const state = bridge.getState()
+    expect(state.nozzleTargetTemp).toBe(220)
+    expect(state.bedTargetTemp).toBe(60)
+    expect(state.coolingFanSpeed).toBe(80)
+  })
+
+  it('clones initialState overrides and falls back to default interval for invalid tickIntervalMs', () => {
+    vi.useFakeTimers()
+    const customAms = [
+      {
+        id: '0',
+        humidity: '3',
+        temp: '24.0',
+        trays: [
+          {
+            id: '0',
+            trayType: 'ABS',
+            trayColor: 'FF0000FF',
+            remain: 50,
+          },
+        ],
+      },
+    ]
+
+    for (const badInterval of [
+      0,
+      -100,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      const bridge = new MockBambuBridge({
+        tickIntervalMs: badInterval,
+        initialState: {
+          progressPercent: 10,
+          ams: customAms,
+        },
+      })
+
+      customAms[0]!.humidity = '9'
+      expect(bridge.getState().ams[0]?.humidity).toBe('3')
+      customAms[0]!.humidity = '3'
+
+      bridge.connect()
+      vi.advanceTimersByTime(2999)
+      expect(bridge.getState().progressPercent).toBe(10)
+
+      vi.advanceTimersByTime(1)
+      expect(bridge.getState().progressPercent).toBe(11)
+
+      bridge.disconnect()
+    }
   })
 
   it('parses temperature and fan G-code commands and records last G-code', () => {

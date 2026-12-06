@@ -114,11 +114,17 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     sockets.clear()
   })
 
-  const rejectIfReadOnly = async (_request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
-    if (readOnly)
+  app.addHook('preHandler', async (request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
+    if (
+      readOnly
+      && request.method !== 'GET'
+      && request.method !== 'HEAD'
+      && request.url.startsWith('/api/printer/')
+    ) {
       return reply.code(403).send({ error: 'Printer is in read-only mode' })
+    }
     return undefined
-  }
+  })
 
   app.get('/api/health', async () => ({
     status: 'ok',
@@ -129,22 +135,22 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   app.get('/api/printer/state', async () => options.bridge.getState())
 
-  app.post('/api/printer/pause', { preHandler: rejectIfReadOnly }, async () => {
+  app.post('/api/printer/pause', async () => {
     options.bridge.pause()
     return { ok: true }
   })
 
-  app.post('/api/printer/resume', { preHandler: rejectIfReadOnly }, async () => {
+  app.post('/api/printer/resume', async () => {
     options.bridge.resume()
     return { ok: true }
   })
 
-  app.post('/api/printer/stop', { preHandler: rejectIfReadOnly }, async () => {
+  app.post('/api/printer/stop', async () => {
     options.bridge.stop()
     return { ok: true }
   })
 
-  app.post('/api/printer/light', { preHandler: rejectIfReadOnly }, async (request, reply) => {
+  app.post('/api/printer/light', async (request, reply) => {
     const parsed = lightBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid light mode' })
@@ -153,7 +159,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { ok: true }
   })
 
-  app.post('/api/printer/speed', { preHandler: rejectIfReadOnly }, async (request, reply) => {
+  app.post('/api/printer/speed', async (request, reply) => {
     const parsed = speedBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid speed level' })
@@ -162,7 +168,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { ok: true }
   })
 
-  app.post('/api/printer/gcode', { preHandler: rejectIfReadOnly }, async (request, reply) => {
+  app.post('/api/printer/gcode', async (request, reply) => {
     const parsed = gcodeBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid G-code payload' })
