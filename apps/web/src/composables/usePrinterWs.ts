@@ -198,6 +198,9 @@ export function usePrinterWs() {
           telemetry.value = {
             ...initialTelemetry,
             ...message.data,
+            hms: Array.isArray(message.data.hms)
+              ? message.data.hms
+              : [],
           }
         }
         applyMeta(message.meta)
