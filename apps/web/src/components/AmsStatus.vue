@@ -2,17 +2,28 @@
 import type { CSSProperties } from 'vue'
 import type { AmsTrayState, AmsUnitState } from '@/composables/usePrinterWs'
 import { Disc3, Droplets, Flame, Thermometer } from '@lucide/vue'
+import { computed } from 'vue'
 import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Progress from '@/components/ui/Progress.vue'
 
-defineProps<{
+const props = defineProps<{
   units: AmsUnitState[]
   activeTrayId: string | null
   externalSpool: AmsTrayState | null
 }>()
 
 const STRICT_HEX_COLOR_RE = /^[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
+const NON_NEGATIVE_INT_RE = /^\d+$/
+
+function parseNonNegativeInt(raw: string): number | null {
+  if (!NON_NEGATIVE_INT_RE.test(raw))
+    return null
+  const parsed = Number(raw)
+  return Number.isSafeInteger(parsed)
+    ? parsed
+    : null
+}
 
 function normalizeHexColor(raw?: string): string | null {
   if (!raw)
@@ -41,7 +52,11 @@ function getValidSwatchColors(tray: AmsTrayState): string[] {
 }
 
 function isTrayPopulated(tray: AmsTrayState): boolean {
-  return Boolean(tray.trayType || tray.traySubBrands)
+  return Boolean(tray.trayType?.trim() || tray.traySubBrands?.trim())
+}
+
+function formatPrimaryLabel(tray: AmsTrayState, emptyLabel: string): string {
+  return tray.trayType?.trim() || tray.traySubBrands?.trim() || emptyLabel
 }
 
 function getSwatchStyle(tray: AmsTrayState): CSSProperties {
@@ -70,32 +85,38 @@ function getSwatchStyle(tray: AmsTrayState): CSSProperties {
 }
 
 function formatUnitTitle(unit: AmsUnitState, unitIndex: number): string {
-  const parsed = Number.parseInt(unit.id, 10)
-  const displayNum = Number.isInteger(parsed) && parsed >= 0
+  const parsed = parseNonNegativeInt(unit.id)
+  const displayNum = parsed !== null
     ? parsed + 1
     : unitIndex + 1
   return `AMS #${displayNum}`
 }
 
-function getGlobalSlotId(unit: AmsUnitState, unitIndex: number, tray: AmsTrayState, trayIndex: number): string {
-  const parsedUnit = Number.parseInt(unit.id, 10)
-  const parsedTray = Number.parseInt(tray.id, 10)
-  const resolvedUnit = Number.isInteger(parsedUnit) && parsedUnit >= 0
-    ? parsedUnit
-    : unitIndex
-  const resolvedTray = Number.isInteger(parsedTray) && parsedTray >= 0
-    ? parsedTray
-    : trayIndex
-  return String(resolvedUnit * 4 + resolvedTray)
+function getGlobalSlotId(unit: AmsUnitState, tray: AmsTrayState): string | null {
+  const parsedUnit = parseNonNegativeInt(unit.id)
+  const parsedTray = parseNonNegativeInt(tray.id)
+  if (parsedUnit === null || parsedTray === null || parsedTray >= 4)
+    return null
+  const globalSlotId = parsedUnit * 4 + parsedTray
+  if (!Number.isSafeInteger(globalSlotId))
+    return null
+  return String(globalSlotId)
+}
+
+function isTrayActive(unit: AmsUnitState, tray: AmsTrayState): boolean {
+  if (props.activeTrayId === null)
+    return false
+  const slotId = getGlobalSlotId(unit, tray)
+  return slotId !== null && slotId === props.activeTrayId
 }
 
 function formatSlotCode(unit: AmsUnitState, unitIndex: number, tray: AmsTrayState, trayIndex: number): string {
-  const parsedUnit = Number.parseInt(unit.id, 10)
-  const parsedTray = Number.parseInt(tray.id, 10)
-  const resolvedUnit = Number.isInteger(parsedUnit) && parsedUnit >= 0
+  const parsedUnit = parseNonNegativeInt(unit.id)
+  const parsedTray = parseNonNegativeInt(tray.id)
+  const resolvedUnit = parsedUnit !== null
     ? parsedUnit
     : unitIndex
-  const resolvedTray = Number.isInteger(parsedTray) && parsedTray >= 0
+  const resolvedTray = parsedTray !== null
     ? parsedTray
     : trayIndex
 
@@ -141,8 +162,8 @@ function formatActiveTraySummary(activeTrayId: string | null): string | null {
     return null
   if (activeTrayId === 'external')
     return 'External spool loaded'
-  const parsed = Number.parseInt(activeTrayId, 10)
-  if (!Number.isInteger(parsed) || parsed < 0)
+  const parsed = parseNonNegativeInt(activeTrayId)
+  if (parsed === null)
     return null
   const unitIdx = Math.floor(parsed / 4)
   const trayIdx = parsed % 4
@@ -150,6 +171,8 @@ function formatActiveTraySummary(activeTrayId: string | null): string | null {
     return `Slot ${String.fromCharCode(65 + unitIdx)}${trayIdx + 1} loaded`
   return `Slot #${parsed + 1} loaded`
 }
+
+const activeTraySummary = computed(() => formatActiveTraySummary(props.activeTrayId))
 
 function formatHumidityText(unit: AmsUnitState): string {
   const { humidityRaw, humidity } = unit
@@ -175,18 +198,31 @@ function formatDryTime(minutes: number): string {
 }
 
 function formatNozzleTempRange(tray: AmsTrayState): string | null {
+  if (!isTrayPopulated(tray))
+    return null
   const min = tray.nozzleTempMin
   const max = tray.nozzleTempMax
-  if (min !== undefined && max !== undefined && min > 0 && max >= min)
+  if (
+    min !== undefined
+    && max !== undefined
+    && Number.isFinite(min)
+    && Number.isFinite(max)
+    && min > 0
+    && max >= min
+  ) {
     return `${Math.round(min)}–${Math.round(max)}°C`
+  }
   return null
 }
 
 function formatSubBrand(tray: AmsTrayState): string | null {
+  const primaryType = tray.trayType?.trim()
+  if (!primaryType)
+    return null
   const sub = tray.traySubBrands?.trim()
   if (!sub)
     return null
-  if (tray.trayType && sub.toLowerCase() === tray.trayType.trim().toLowerCase())
+  if (sub.toLowerCase() === primaryType.toLowerCase())
     return null
   return sub
 }
@@ -208,10 +244,10 @@ function getRemainBarClass(remain: number): string {
         <span>AMS &amp; Filament</span>
       </h2>
       <span
-        v-if="formatActiveTraySummary(activeTrayId)"
+        v-if="activeTraySummary"
         class="text-[11px] font-medium text-emerald-400"
       >
-        {{ formatActiveTraySummary(activeTrayId) }}
+        {{ activeTraySummary }}
       </span>
     </div>
 
@@ -227,7 +263,7 @@ function getRemainBarClass(remain: number): string {
           </span>
 
           <Badge
-            v-if="unit.dryTimeMinutes !== undefined && unit.dryTimeMinutes > 0"
+            v-if="unit.dryTimeMinutes !== undefined && Number.isFinite(unit.dryTimeMinutes) && Math.round(unit.dryTimeMinutes) > 0"
             variant="outline"
             class="border-orange-500/35 bg-orange-500/15 px-2 py-0.5 text-[11px] text-orange-300"
           >
@@ -248,7 +284,7 @@ function getRemainBarClass(remain: number): string {
           </Badge>
 
           <span
-            v-if="unit.temp !== undefined"
+            v-if="unit.temp !== undefined && Number.isFinite(unit.temp)"
             class="inline-flex items-center gap-1 rounded-full border border-zinc-800 bg-zinc-950/70 px-2 py-0.5 tabular-nums text-zinc-300"
           >
             <Thermometer class="h-3 w-3 shrink-0 text-zinc-400" />
@@ -262,7 +298,7 @@ function getRemainBarClass(remain: number): string {
           v-for="(tray, trayIndex) in unit.trays"
           :key="tray.id"
           class="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition-colors"
-          :class="getGlobalSlotId(unit, unitIndex, tray, trayIndex) === activeTrayId
+          :class="isTrayActive(unit, tray)
             ? 'border-emerald-500/60 bg-emerald-500/5 ring-1 ring-emerald-500/40'
             : 'border-zinc-800/90 bg-zinc-950/60'"
         >
@@ -271,7 +307,7 @@ function getRemainBarClass(remain: number): string {
               {{ formatSlotCode(unit, unitIndex, tray, trayIndex) }}
             </span>
             <Badge
-              v-if="getGlobalSlotId(unit, unitIndex, tray, trayIndex) === activeTrayId"
+              v-if="isTrayActive(unit, tray)"
               variant="success"
               class="px-1.5 py-0 text-[10px] leading-4"
             >
@@ -286,14 +322,14 @@ function getRemainBarClass(remain: number): string {
                 ? 'border-zinc-600/80'
                 : 'border-dashed border-zinc-700 bg-zinc-900'"
               :style="getSwatchStyle(tray)"
-              :aria-label="isTrayPopulated(tray) ? `${tray.trayType || 'Filament'} color swatch` : 'Empty slot'"
+              :aria-label="isTrayPopulated(tray) ? `${formatPrimaryLabel(tray, 'Filament')} color swatch` : 'Empty slot'"
             />
 
             <span
               class="max-w-full truncate text-xs font-semibold"
               :class="isTrayPopulated(tray) ? 'text-zinc-100' : 'text-zinc-500'"
             >
-              {{ tray.trayType || 'Empty' }}
+              {{ formatPrimaryLabel(tray, 'Empty') }}
             </span>
 
             <span
@@ -313,7 +349,7 @@ function getRemainBarClass(remain: number): string {
           </div>
 
           <div class="space-y-1 pt-0.5">
-            <template v-if="tray.remain !== undefined">
+            <template v-if="isTrayPopulated(tray) && tray.remain !== undefined && Number.isFinite(tray.remain)">
               <div class="flex items-center justify-between text-[10px] tabular-nums">
                 <span class="text-zinc-500">RFID</span>
                 <span class="font-medium text-zinc-300">{{ tray.remain }}%</span>
@@ -348,7 +384,7 @@ function getRemainBarClass(remain: number): string {
           <span
             class="h-8 w-8 shrink-0 rounded-full border border-zinc-600/80 shadow-inner"
             :style="getSwatchStyle(externalSpool)"
-            :aria-label="`${externalSpool.trayType || 'External spool'} color swatch`"
+            :aria-label="`${formatPrimaryLabel(externalSpool, 'External spool')} color swatch`"
           />
           <div class="min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -365,7 +401,7 @@ function getRemainBarClass(remain: number): string {
             </div>
             <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
               <span class="truncate text-xs font-semibold text-zinc-100">
-                {{ externalSpool.trayType || 'Loaded' }}
+                {{ formatPrimaryLabel(externalSpool, 'Loaded') }}
               </span>
               <span
                 v-if="formatSubBrand(externalSpool)"
@@ -384,7 +420,7 @@ function getRemainBarClass(remain: number): string {
         </div>
 
         <div class="w-20 shrink-0">
-          <template v-if="externalSpool.remain !== undefined">
+          <template v-if="isTrayPopulated(externalSpool) && externalSpool.remain !== undefined && Number.isFinite(externalSpool.remain)">
             <div class="mb-1 flex items-center justify-between text-[10px] tabular-nums">
               <span class="text-zinc-500">RFID</span>
               <span class="font-medium text-zinc-300">{{ externalSpool.remain }}%</span>

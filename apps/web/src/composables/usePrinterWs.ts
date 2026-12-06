@@ -219,7 +219,7 @@ export function usePrinterWs() {
             activeTrayId: typeof message.data.activeTrayId === 'string'
               ? message.data.activeTrayId
               : null,
-            externalSpool: message.data.externalSpool && typeof message.data.externalSpool === 'object'
+            externalSpool: message.data.externalSpool && typeof message.data.externalSpool === 'object' && !Array.isArray(message.data.externalSpool)
               ? message.data.externalSpool
               : null,
           }
