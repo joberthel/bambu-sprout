@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, useId, useSlots, watch } from 'vue'
+import { computed, ref, useId, useSlots } from 'vue'
 import Button from '@/components/ui/Button.vue'
+import { useOverlayLayer } from '@/composables/useOverlayLayer'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -32,70 +33,26 @@ const titleId = `${baseId}-title`
 const descriptionId = `${baseId}-description`
 const dialogRef = ref<HTMLElement | null>(null)
 
-let previousActiveElement: HTMLElement | null = null
-let previousOverflow: string | null = null
-
 const hasDescription = computed(() => Boolean(props.description || slots.description))
 
 function requestCancel(): void {
-  if (props.loading)
+  if (!props.open || props.loading)
     return
   emit('cancel')
   emit('update:open', false)
 }
 
 function requestConfirm(): void {
-  if (props.loading || props.disabled)
+  if (!props.open || props.loading || props.disabled)
     return
   emit('confirm')
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    requestCancel()
-  }
-}
-
-function lockDocument(): void {
-  if (typeof document === 'undefined')
-    return
-  previousActiveElement = document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null
-  if (previousOverflow === null) {
-    previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-  }
-  document.addEventListener('keydown', handleKeydown)
-}
-
-function unlockDocument(restoreFocus: boolean): void {
-  if (typeof document === 'undefined')
-    return
-  document.removeEventListener('keydown', handleKeydown)
-  if (previousOverflow !== null) {
-    document.body.style.overflow = previousOverflow
-    previousOverflow = null
-  }
-  if (restoreFocus && previousActiveElement && previousActiveElement.isConnected)
-    previousActiveElement.focus()
-  previousActiveElement = null
-}
-
-watch(() => props.open, async (isOpen, wasOpen) => {
-  if (isOpen) {
-    lockDocument()
-    await nextTick()
-    dialogRef.value?.focus()
-  }
-  else if (wasOpen) {
-    unlockDocument(true)
-  }
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  unlockDocument(false)
+useOverlayLayer({
+  open: () => props.open,
+  containerRef: dialogRef,
+  onEscape: requestCancel,
+  canEscape: () => !props.loading,
 })
 </script>
 
@@ -135,7 +92,7 @@ onBeforeUnmount(() => {
             >
               {{ title }}
             </h2>
-            <p
+            <div
               v-if="hasDescription"
               :id="descriptionId"
               class="text-sm leading-relaxed text-zinc-400"
@@ -143,7 +100,7 @@ onBeforeUnmount(() => {
               <slot name="description">
                 {{ description }}
               </slot>
-            </p>
+            </div>
           </div>
 
           <div class="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

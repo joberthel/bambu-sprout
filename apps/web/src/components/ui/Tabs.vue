@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { computed, onBeforeUpdate, ref, useId } from 'vue'
 import { cn } from '@/lib/utils'
 
 export interface TabItem {
@@ -25,6 +25,23 @@ const emit = defineEmits<{
 
 const baseId = useId()
 const tabButtonRefs = ref<Array<HTMLButtonElement | null>>([])
+
+const focusableIndex = computed(() => {
+  const activeIndex = props.tabs.findIndex(tab => tab.value === props.modelValue && !tab.disabled)
+  if (activeIndex >= 0)
+    return activeIndex
+  return props.tabs.findIndex(tab => !tab.disabled)
+})
+
+function setTabButtonRef(el: unknown, index: number): void {
+  tabButtonRefs.value[index] = el instanceof HTMLButtonElement
+    ? el
+    : null
+}
+
+onBeforeUpdate(() => {
+  tabButtonRefs.value = []
+})
 
 function selectTab(value: string): void {
   if (value !== props.modelValue)
@@ -89,12 +106,12 @@ function handleKeydown(event: KeyboardEvent, index: number): void {
       v-for="(tab, index) in tabs"
       :id="`${baseId}-tab-${tab.value}`"
       :key="tab.value"
-      :ref="(el) => { tabButtonRefs[index] = el as HTMLButtonElement | null }"
+      :ref="(el) => { setTabButtonRef(el, index) }"
       type="button"
       role="tab"
       :disabled="tab.disabled"
       :aria-selected="tab.value === modelValue"
-      :tabindex="tab.value === modelValue ? 0 : -1"
+      :tabindex="index === focusableIndex ? 0 : -1"
       class="flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:pointer-events-none disabled:opacity-45"
       :class="tab.value === modelValue
         ? 'bg-zinc-800 text-zinc-100 shadow-xs'

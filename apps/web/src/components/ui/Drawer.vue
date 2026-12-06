@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { X } from '@lucide/vue'
-import { nextTick, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { ref, useId } from 'vue'
+import { useOverlayLayer } from '@/composables/useOverlayLayer'
 import { cn } from '@/lib/utils'
 
 const props = withDefaults(defineProps<{
   open: boolean
   title?: string
   description?: string
+  ariaLabel?: string
   class?: string
 }>(), {
   title: undefined,
   description: undefined,
+  ariaLabel: undefined,
   class: undefined,
 })
 
@@ -24,60 +27,17 @@ const titleId = `${baseId}-title`
 const descriptionId = `${baseId}-description`
 const panelRef = ref<HTMLElement | null>(null)
 
-let previousActiveElement: HTMLElement | null = null
-let previousOverflow: string | null = null
-
 function closeDrawer(): void {
+  if (!props.open)
+    return
   emit('update:open', false)
   emit('close')
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    closeDrawer()
-  }
-}
-
-function lockDocument(): void {
-  if (typeof document === 'undefined')
-    return
-  previousActiveElement = document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null
-  if (previousOverflow === null) {
-    previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-  }
-  document.addEventListener('keydown', handleKeydown)
-}
-
-function unlockDocument(restoreFocus: boolean): void {
-  if (typeof document === 'undefined')
-    return
-  document.removeEventListener('keydown', handleKeydown)
-  if (previousOverflow !== null) {
-    document.body.style.overflow = previousOverflow
-    previousOverflow = null
-  }
-  if (restoreFocus && previousActiveElement && previousActiveElement.isConnected)
-    previousActiveElement.focus()
-  previousActiveElement = null
-}
-
-watch(() => props.open, async (isOpen, wasOpen) => {
-  if (isOpen) {
-    lockDocument()
-    await nextTick()
-    panelRef.value?.focus()
-  }
-  else if (wasOpen) {
-    unlockDocument(true)
-  }
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  unlockDocument(false)
+useOverlayLayer({
+  open: () => props.open,
+  containerRef: panelRef,
+  onEscape: closeDrawer,
 })
 </script>
 
@@ -106,6 +66,7 @@ onBeforeUnmount(() => {
           role="dialog"
           aria-modal="true"
           :aria-labelledby="title ? titleId : undefined"
+          :aria-label="!title ? (ariaLabel ?? 'Dialog') : undefined"
           :aria-describedby="description ? descriptionId : undefined"
           tabindex="-1"
           :class="cn(

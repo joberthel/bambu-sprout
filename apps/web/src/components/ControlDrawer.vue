@@ -84,13 +84,16 @@ const stopDisabled = computed(() =>
 )
 
 const axesDisabled = computed(() =>
-  controlsDisabled.value || isJobActive.value,
+  controlsDisabled.value || isJobActive.value || props.telemetry.gcodeState === 'UNKNOWN',
 )
 
-watch(isJobActive, (active) => {
-  if (!active && stopDialogOpen.value && pendingAction.value !== 'stop')
-    stopDialogOpen.value = false
-})
+watch(
+  () => isJobActive.value && props.printerConnected && !props.readOnly,
+  (canStop) => {
+    if (!canStop && stopDialogOpen.value && pendingAction.value !== 'stop')
+      stopDialogOpen.value = false
+  },
+)
 
 function clearFeedbackTimer(): void {
   if (feedbackTimer !== null) {
@@ -336,6 +339,12 @@ onBeforeUnmount(() => {
           class="text-[11px] text-zinc-500"
         >
           Locked while printing
+        </span>
+        <span
+          v-else-if="printerConnected && telemetry.gcodeState === 'UNKNOWN'"
+          class="text-[11px] text-zinc-500"
+        >
+          Waiting for state
         </span>
       </div>
       <div class="grid grid-cols-3 gap-2">
