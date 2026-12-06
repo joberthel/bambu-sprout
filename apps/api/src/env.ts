@@ -24,6 +24,11 @@ export const envSchema = z.object({
   BAMBU_SERIAL: z.string().trim().default(''),
   BAMBU_ACCESS_CODE: z.string().trim().default(''),
   GO2RTC_URL: z.string().url().default('http://127.0.0.1:1984'),
+  SLICER_URL: z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '')
+      return undefined
+    return value
+  }, z.string().url().optional()),
   PUBLIC_DIR: z.string().min(1).optional(),
 }).superRefine((data, ctx) => {
   if (data.BAMBU_MOCK)

@@ -3,10 +3,11 @@ import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
 import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
+import type { SlicerLike } from './slicer.js'
 import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
-import { mkdtemp, open, rm } from 'node:fs/promises'
+import { mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
@@ -21,6 +22,7 @@ import { parseEnv } from './env.js'
 import { BambuFtpsClient, isFtpNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 import { MockBambuBridge, MockStorageClient } from './mock.js'
 import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
+import { HttpSlicerClient, matchPrinterFilamentsToProfiles, MockSlicerClient } from './slicer.js'
 import { PrinterStorageClient } from './storage.js'
 import { BambuTunnelClient } from './tunnel.js'
 
@@ -62,6 +64,8 @@ export type ServerStorageOptions
 export type ServerOptions = ServerStorageOptions & {
   bridge: BridgeLike
   go2rtcUrl: string
+  slicer?: SlicerLike
+  slicerUrl?: string
   publicDir?: string
   fetchImpl?: typeof fetch
   logger?: boolean
@@ -265,6 +269,70 @@ const uploadFileQuerySchema = z.object({
   storage: storageSourceSchema.default('usb'),
 })
 
+const VALID_SLICE_MODEL_EXT = /\.(?:stl|3mf|obj|step|stp)$/i
+const VALID_HEX_COLOR_RE = /^#?[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
+const VALID_SLICER_JOB_ID_RE = /^[a-f0-9-]+$/i
+
+const inspectModelQuerySchema = z.object({
+  filename: z.string().min(1).max(255).refine(
+    value => VALID_SLICE_MODEL_EXT.test(value),
+    { message: 'Model file must be .stl, .3mf, .obj, .step, or .stp' },
+  ),
+})
+
+const sliceOverridesSchema = z.object({
+  bedType: z.enum([
+    'Textured PEI Plate',
+    'High Temp Plate',
+    'Engineering Plate',
+    'Cool Plate',
+    'Supertack Plate',
+  ]).optional(),
+  brimType: z.enum([
+    'auto',
+    'no_brim',
+    'outer_only',
+    'inner_only',
+    'outer_and_inner',
+  ]).optional(),
+  brimWidth: z.number().min(0).max(50).optional(),
+  layerHeight: z.number().min(0.04).max(0.6).optional(),
+  infillDensity: z.number().min(0).max(100).optional(),
+  wallLoops: z.number().int().min(1).max(20).optional(),
+  supportEnabled: z.boolean().optional(),
+  supportType: z.enum(['normal(auto)', 'tree(auto)']).optional(),
+  supportFilamentSlot: z.number().int().min(0).max(16).optional(),
+  supportInterfaceFilamentSlot: z.number().int().min(0).max(16).optional(),
+})
+
+const sliceJobConfigSchema = z.object({
+  filename: z.string().min(1).max(255).refine(
+    value => VALID_SLICE_MODEL_EXT.test(value),
+    { message: 'Model file must be .stl, .3mf, .obj, .step, or .stp' },
+  ),
+  machineId: z.string().min(1).max(200).optional(),
+  processId: z.string().min(1).max(200).optional(),
+  nozzleDiameter: z.string().min(1).max(16).optional(),
+  plateNumber: z.number().int().min(1).max(32).optional(),
+  filaments: z.array(z.object({
+    profileId: z.string().min(1).max(200),
+    colorHex: z.string().regex(VALID_HEX_COLOR_RE).optional(),
+    amsSlotIndex: z.number().int().min(-1).max(15).optional(),
+  })).min(1).max(16),
+  overrides: sliceOverridesSchema.default({}),
+})
+
+const slicerUploadPrintBodySchema = z.object({
+  storage: storageSourceSchema.default('usb'),
+  startPrint: z.boolean().default(false),
+  plateNumber: z.number().int().min(1).max(32).default(1),
+  bedLeveling: z.boolean().default(true),
+  flowCalibration: z.boolean().default(false),
+  timelapse: z.boolean().default(false),
+  useAms: z.boolean().default(true),
+  amsMapping: z.array(z.number().int().min(-1).max(15)).max(16).optional(),
+})
+
 const temperatureBodySchema = z.discriminatedUnion('target', [
   z.object({
     target: z.literal('nozzle'),
@@ -318,6 +386,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const fetchImpl = options.fetchImpl ?? fetch
   const readOnly = options.readOnly ?? false
   const mock = options.mock ?? false
+  const slicerClient: SlicerLike | null = options.slicer
+    ?? (options.slicerUrl
+      ? new HttpSlicerClient({ baseUrl: options.slicerUrl, fetchImpl })
+      : (mock
+          ? new MockSlicerClient()
+          : null))
   const wsHeartbeatMs = options.wsHeartbeatMs !== undefined
     && Number.isFinite(options.wsHeartbeatMs)
     && options.wsHeartbeatMs > 0
@@ -672,6 +746,286 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
           await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
       }
     })
+
+    uploadScope.post('/api/slicer/inspect', async (request, reply) => {
+      if (!slicerClient) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(503).send({ error: 'Slicer service is not configured' })
+      }
+
+      const parsedQuery = inspectModelQuerySchema.safeParse(request.query)
+      if (!parsedQuery.success) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(400).send({ error: 'Invalid or unsupported model filename' })
+      }
+
+      if (!(request.body instanceof Readable))
+        return reply.code(415).send({ error: 'Content-Type must be application/octet-stream' })
+
+      const controller = new AbortController()
+      let tempDir: string | null = null
+      try {
+        const saved = await saveUploadStreamToTempFile(request.body, maxUploadBytes, controller.signal)
+        tempDir = saved.tempDir
+        if (saved.size === 0)
+          return reply.code(400).send({ error: 'Uploaded model file is empty' })
+        const buffer = await readFile(saved.filePath)
+        return await slicerClient.inspectModel(parsedQuery.data.filename, buffer, controller.signal)
+      }
+      catch (err) {
+        if (err instanceof UploadTooLargeError)
+          return reply.code(413).send({ error: err.message })
+        app.log.warn({ err }, 'Failed to inspect model file')
+        return reply.code(502).send({ error: 'Failed to inspect model file' })
+      }
+      finally {
+        if (tempDir)
+          await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })
+
+    uploadScope.post('/api/slicer/jobs', async (request, reply) => {
+      if (!slicerClient) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(503).send({ error: 'Slicer service is not configured' })
+      }
+
+      const rawHeader = request.headers['x-slice-config']
+      const configText = Array.isArray(rawHeader)
+        ? rawHeader[0]
+        : rawHeader
+      if (!configText) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(400).send({ error: 'Missing x-slice-config header' })
+      }
+
+      let parsedConfigJson: unknown
+      try {
+        parsedConfigJson = JSON.parse(configText)
+      }
+      catch {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(400).send({ error: 'Invalid x-slice-config JSON' })
+      }
+
+      const parsedConfig = sliceJobConfigSchema.safeParse(parsedConfigJson)
+      if (!parsedConfig.success) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(400).send({ error: 'Invalid slice configuration' })
+      }
+
+      if (!(request.body instanceof Readable))
+        return reply.code(415).send({ error: 'Content-Type must be application/octet-stream' })
+
+      const controller = new AbortController()
+      let tempDir: string | null = null
+      try {
+        const saved = await saveUploadStreamToTempFile(request.body, maxUploadBytes, controller.signal)
+        tempDir = saved.tempDir
+        if (saved.size === 0)
+          return reply.code(400).send({ error: 'Uploaded model file is empty' })
+        const buffer = await readFile(saved.filePath)
+        const job = await slicerClient.createJob(parsedConfig.data, buffer, controller.signal)
+        return reply.code(202).send(job)
+      }
+      catch (err) {
+        if (err instanceof UploadTooLargeError)
+          return reply.code(413).send({ error: err.message })
+        app.log.warn({ err }, 'Failed to submit slice job')
+        const message = err instanceof Error
+          ? err.message
+          : 'Failed to submit slice job'
+        return reply.code(502).send({ error: message })
+      }
+      finally {
+        if (tempDir)
+          await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })
+  })
+
+  app.get('/api/slicer/profiles', async () => {
+    const state = options.bridge.getState()
+    if (!slicerClient) {
+      return {
+        available: false,
+        source: 'unavailable' as const,
+        machines: [],
+        processes: [],
+        filaments: [],
+        amsFilaments: matchPrinterFilamentsToProfiles(state, []),
+      }
+    }
+
+    const profiles = await slicerClient.getProfiles()
+    return {
+      ...profiles,
+      amsFilaments: matchPrinterFilamentsToProfiles(state, profiles.filaments),
+    }
+  })
+
+  app.get('/api/slicer/jobs/:id', async (request, reply) => {
+    if (!slicerClient)
+      return reply.code(503).send({ error: 'Slicer service is not configured' })
+    const { id } = request.params as { id?: string }
+    if (!id || !VALID_SLICER_JOB_ID_RE.test(id))
+      return reply.code(400).send({ error: 'Invalid slice job ID' })
+    try {
+      const job = await slicerClient.getJob(id)
+      if (!job)
+        return reply.code(404).send({ error: 'Slice job not found' })
+      return job
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to read slice job')
+      return reply.code(502).send({ error: 'Failed to read slice job' })
+    }
+  })
+
+  app.get('/api/slicer/jobs/:id/gcode', async (request, reply) => {
+    if (!slicerClient)
+      return reply.code(503).send({ error: 'Slicer service is not configured' })
+    const { id } = request.params as { id?: string }
+    if (!id || !VALID_SLICER_JOB_ID_RE.test(id))
+      return reply.code(400).send({ error: 'Invalid slice job ID' })
+    try {
+      const gcode = await slicerClient.getJobGcode(id)
+      if (!gcode)
+        return reply.code(404).send({ error: 'Sliced G-code not available' })
+      reply.header('content-type', 'text/plain; charset=utf-8')
+      return reply.send(gcode)
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to read sliced G-code')
+      return reply.code(502).send({ error: 'Failed to read sliced G-code' })
+    }
+  })
+
+  app.get('/api/slicer/jobs/:id/thumbnail', async (request, reply) => {
+    if (!slicerClient)
+      return reply.code(503).send({ error: 'Slicer service is not configured' })
+    const { id } = request.params as { id?: string }
+    if (!id || !VALID_SLICER_JOB_ID_RE.test(id))
+      return reply.code(400).send({ error: 'Invalid slice job ID' })
+    try {
+      const png = await slicerClient.getJobThumbnail(id)
+      if (!png)
+        return reply.code(404).send({ error: 'Slice thumbnail not available' })
+      reply.header('content-type', 'image/png')
+      return reply.send(png)
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to read slice thumbnail')
+      return reply.code(502).send({ error: 'Failed to read slice thumbnail' })
+    }
+  })
+
+  app.get('/api/slicer/jobs/:id/file', async (request, reply) => {
+    if (!slicerClient)
+      return reply.code(503).send({ error: 'Slicer service is not configured' })
+    const { id } = request.params as { id?: string }
+    if (!id || !VALID_SLICER_JOB_ID_RE.test(id))
+      return reply.code(400).send({ error: 'Invalid slice job ID' })
+    try {
+      const file = await slicerClient.getJobFile(id)
+      if (!file)
+        return reply.code(404).send({ error: 'Sliced 3MF file not available' })
+      reply.header('content-type', 'application/octet-stream')
+      reply.header('content-disposition', `attachment; filename="${file.filename}"`)
+      return reply.send(file.buffer)
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to download sliced 3MF file')
+      return reply.code(502).send({ error: 'Failed to download sliced 3MF file' })
+    }
+  })
+
+  app.post('/api/printer/slicer-jobs/:id', async (request, reply) => {
+    if (!slicerClient)
+      return reply.code(503).send({ error: 'Slicer service is not configured' })
+    if (!storageClient.uploadPrintFile)
+      return reply.code(501).send({ error: 'Print file upload is not supported by storage backend' })
+
+    const { id } = request.params as { id?: string }
+    if (!id || !VALID_SLICER_JOB_ID_RE.test(id))
+      return reply.code(400).send({ error: 'Invalid slice job ID' })
+
+    const parsedBody = slicerUploadPrintBodySchema.safeParse(request.body ?? {})
+    if (!parsedBody.success)
+      return reply.code(400).send({ error: 'Invalid upload/print payload' })
+
+    const body = parsedBody.data
+    if (body.startPrint && isAxisMoveBlocked(options.bridge.getState().gcodeState))
+      return reply.code(409).send({ error: 'Cannot start a print while another job is active or state is unknown' })
+
+    let sliced: { filename: string, buffer: Buffer } | null
+    try {
+      sliced = await slicerClient.getJobFile(id)
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to retrieve sliced file from slicer')
+      return reply.code(502).send({ error: 'Failed to retrieve sliced file from slicer' })
+    }
+
+    if (!sliced)
+      return reply.code(404).send({ error: 'Sliced 3MF file not available' })
+
+    if (!isValidPrintFilename(sliced.filename))
+      return reply.code(400).send({ error: 'Invalid sliced print filename' })
+
+    let tempDir: string | null = null
+    try {
+      tempDir = await mkdtemp(path.join(os.tmpdir(), 'bambu-sprout-sliced-upload-'))
+      const filePath = path.join(tempDir, sliced.filename)
+      await writeFile(filePath, sliced.buffer)
+      const md5 = createHash('md5').update(sliced.buffer).digest('hex')
+
+      const uploaded = await storageClient.uploadPrintFile({
+        filename: sliced.filename,
+        storage: body.storage,
+        size: sliced.buffer.length,
+        md5,
+        openStream: () => createReadStream(filePath),
+      })
+
+      if (body.startPrint) {
+        options.bridge.startPrint({
+          filePath: uploaded.path,
+          storage: body.storage,
+          plateNumber: body.plateNumber,
+          bedLeveling: body.bedLeveling,
+          flowCalibration: body.flowCalibration,
+          timelapse: body.timelapse,
+          useAms: body.useAms,
+          ...(body.amsMapping !== undefined
+            ? { amsMapping: body.amsMapping }
+            : {}),
+        })
+      }
+
+      return reply.code(201).send({
+        ok: true,
+        file: uploaded,
+        startedPrint: body.startPrint,
+      })
+    }
+    catch (err) {
+      app.log.warn({ err, id }, 'Failed to upload sliced file to printer storage')
+      const message = err instanceof Error && err.message === 'Internal storage is unavailable'
+        ? err.message
+        : 'Failed to upload sliced file to printer storage'
+      return reply.code(502).send({ error: message })
+    }
+    finally {
+      if (tempDir)
+        await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+    }
   })
 
   app.get('/api/timelapses/:name', async (request, reply) => {
@@ -1014,7 +1368,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     app.setNotFoundHandler((request, reply) => {
       const pathname = request.url.split('?')[0] ?? request.url
-      const isReservedPath = /^\/(?:api|ws)(?:\/|$)/.test(pathname)
+      const isReservedPath = /^\/(?:api|ws|assets)(?:\/|$)/.test(pathname)
       if ((request.method !== 'GET' && request.method !== 'HEAD') || isReservedPath)
         return reply.code(404).send({ error: 'Not Found' })
       return reply.sendFile('index.html')
@@ -1042,6 +1396,7 @@ async function start(): Promise<void> {
     bridge,
     storage,
     go2rtcUrl: env.GO2RTC_URL,
+    slicerUrl: env.SLICER_URL,
     publicDir: env.PUBLIC_DIR ?? defaultPublicDir,
     logger: true,
     readOnly: env.BAMBU_READ_ONLY,
