@@ -9,10 +9,11 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { parseEnv } from '../src/env.js'
-import { BambuFtpsClient, FtpsNotFoundError } from '../src/ftps.js'
-import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
+import { FtpsNotFoundError } from '../src/ftps.js'
+import { MockBambuBridge, MockFtpsClient, MockStorageClient } from '../src/mock.js'
 import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
 import { buildServer, createPrinterClients, registerShutdownHandlers } from '../src/server.js'
+import { PrinterStorageClient } from '../src/storage.js'
 
 function createFakeBridge(connected = true, gcodeState: GcodeState = 'RUNNING'): BridgeLike & EventEmitter {
   const emitter = new EventEmitter()
@@ -44,6 +45,7 @@ function createFakeFtps(): FtpsLike {
         path: '/benchy.3mf',
         size: 1234,
         modifiedAt: '2026-01-01',
+        storage: 'usb',
       },
     ]),
     listTimelapses: vi.fn().mockResolvedValue([]),
@@ -1279,6 +1281,7 @@ describe('buildServer', () => {
       url: '/api/printer/print',
       payload: {
         filePath: 'model/Cable_Clip.gcode',
+        storage: 'internal',
         plateNumber: 2,
         bedLeveling: false,
         flowCalibration: true,
@@ -1290,6 +1293,7 @@ describe('buildServer', () => {
     expect(okGcode.statusCode).toBe(200)
     expect(bridge.startPrint).toHaveBeenLastCalledWith({
       filePath: 'model/Cable_Clip.gcode',
+      storage: 'internal',
       plateNumber: 2,
       bedLeveling: false,
       flowCalibration: true,
@@ -1302,6 +1306,7 @@ describe('buildServer', () => {
     const badPayloads = [
       {},
       { filePath: '' },
+      { filePath: '/cache/benchy.3mf', storage: 'sdcard' },
       { filePath: '../secret.3mf' },
       { filePath: '/cache/../../etc/passwd.3mf' },
       { filePath: 'cache\\benchy.3mf' },
@@ -1382,13 +1387,28 @@ describe('buildServer', () => {
       }),
     )
 
-    // Valid download attachment header
+    // Valid download attachment header with explicit internal storage query
     const downloadRes = await app.inject({
       method: 'GET',
-      url: '/api/timelapses/timelapse_2026-04-01.mp4?download=1',
+      url: '/api/timelapses/timelapse_2026-04-01.mp4?download=1&storage=internal',
     })
     expect(downloadRes.statusCode).toBe(200)
     expect(downloadRes.headers['content-disposition']).toBe('attachment; filename="timelapse_2026-04-01.mp4"')
+    expect(ftps.streamTimelapse).toHaveBeenLastCalledWith(
+      'timelapse_2026-04-01.mp4',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+        storage: 'internal',
+      }),
+    )
+
+    // Invalid storage query parameter rejected with 400
+    const badStorageRes = await app.inject({
+      method: 'GET',
+      url: '/api/timelapses/timelapse_2026-04-01.mp4?storage=sdcard',
+    })
+    expect(badStorageRes.statusCode).toBe(400)
+    expect(badStorageRes.json()).toEqual({ error: 'Invalid timelapse query parameters' })
 
     // 404 when file does not exist
     const notFoundRes = await app.inject({
@@ -1620,25 +1640,28 @@ describe('buildServer', () => {
 })
 
 describe('createPrinterClients', () => {
-  it('selects MockBambuBridge and MockFtpsClient when BAMBU_MOCK is true', () => {
+  it('selects MockBambuBridge and MockStorageClient when BAMBU_MOCK is true', () => {
     const env = parseEnv({ BAMBU_MOCK: 'true' })
-    const { bridge, ftps } = createPrinterClients(env)
+    const { bridge, storage, ftps } = createPrinterClients(env)
 
     expect(bridge).toBeInstanceOf(MockBambuBridge)
+    expect(storage).toBeInstanceOf(MockStorageClient)
     expect(ftps).toBeInstanceOf(MockFtpsClient)
+    expect(storage).toBe(ftps)
   })
 
-  it('selects real BambuBridge and BambuFtpsClient when BAMBU_MOCK is false', () => {
+  it('selects real BambuBridge and unified PrinterStorageClient when BAMBU_MOCK is false', () => {
     const env = parseEnv({
       BAMBU_MOCK: 'false',
       BAMBU_IP: '192.168.1.50',
       BAMBU_SERIAL: '01P00A123456789',
       BAMBU_ACCESS_CODE: '12345678',
     })
-    const { bridge, ftps } = createPrinterClients(env)
+    const { bridge, storage, ftps } = createPrinterClients(env)
 
     expect(bridge).toBeInstanceOf(BambuBridge)
-    expect(ftps).toBeInstanceOf(BambuFtpsClient)
+    expect(storage).toBeInstanceOf(PrinterStorageClient)
+    expect(ftps).toBe(storage)
   })
 })
 

@@ -163,18 +163,21 @@ describe('bambuFtpsClient', () => {
         path: '/benchy.3mf',
         size: 1024,
         modifiedAt: '2026-01-01',
+        storage: 'usb',
       },
       {
         name: 'gridfinity.3mf',
         path: '/cache/gridfinity.3mf',
         size: 2048,
         modifiedAt: '2026-01-03',
+        storage: 'usb',
       },
       {
         name: 'test.gcode',
         path: '/cache/test.gcode',
         size: 512,
         modifiedAt: '2026-01-04',
+        storage: 'usb',
       },
     ])
 
@@ -188,6 +191,7 @@ describe('bambuFtpsClient', () => {
         path: '/timelapse/video_01.mp4',
         size: 4096,
         modifiedAt: '2026-01-05',
+        storage: 'usb',
       },
     ])
     expect(close).toHaveBeenCalledTimes(3)

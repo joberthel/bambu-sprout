@@ -860,6 +860,7 @@ describe('bambuBridge', () => {
     expect(normalizePrintFilePath('/cache/3DBenchy.3mf')).toBe('cache/3DBenchy.3mf')
     expect(normalizePrintFilePath('model/Part_1.gcode')).toBe('model/Part_1.gcode')
     expect(normalizePrintFilePath('/My Model.3MF')).toBe('My Model.3MF')
+    expect(normalizePrintFilePath('/userdata/model/history/Long Model Name ....gcode.3mf')).toBe('userdata/model/history/Long Model Name ....gcode.3mf')
 
     const badPaths = [
       '',
@@ -868,7 +869,7 @@ describe('bambuBridge', () => {
       '/cache/',
       '/../secret.3mf',
       'cache/../secret.3mf',
-      'cache/foo..bar.3mf',
+      'cache/./secret.3mf',
       '/cache/.hidden.3mf',
       'cache\\benchy.3mf',
       '/cache//benchy.3mf',
@@ -987,6 +988,110 @@ describe('bambuBridge', () => {
         use_ams: false,
         ams_mapping: [],
       },
+    })
+
+    // Internal storage absolute /userdata/... path uses file:/// URI; relative cache name uses brtc://emmc/
+    bridge.startPrint({
+      filePath: '/userdata/model/bbl/bbl-n7/3DBenchy.gcode.3mf',
+      storage: 'internal',
+    })
+    bridge.startPrint({
+      filePath: 'Spool_Holder.gcode.3mf',
+      storage: 'internal',
+    })
+
+    const internalPayloads = fakeClient.publish.mock.calls
+      .slice(3)
+      .map(call => JSON.parse(String(call[1])) as { print: Record<string, unknown> })
+
+    expect(internalPayloads[0]?.print.url).toBe('file:///userdata/model/bbl/bbl-n7/3DBenchy.gcode.3mf')
+    expect(internalPayloads[0]?.print.subtask_name).toBe('3DBenchy.gcode.3mf')
+    expect(internalPayloads[1]?.print.url).toBe('brtc://emmc/Spool_Holder.gcode.3mf')
+  })
+
+  it('parses P2S internal & USB storage capacity telemetry from ipcam and sdcard and preserves values across partial deltas', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2SSTOR1', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    expect(bridge.getState().storage).toEqual({
+      internal: { available: false, freeKb: 0, totalKb: 0 },
+      usb: { available: false, freeKb: 0, totalKb: 0 },
+    })
+
+    // Full P2S report with internal memory available and no USB stick inserted
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        sdcard: false,
+        ipcam: {
+          tl_internal_free_kb: 898_470,
+          tl_internal_total_kb: 962_560,
+          tl_external_free_kb: 0,
+          tl_external_total_kb: 0,
+        },
+      },
+    }))
+
+    expect(bridge.getState().storage).toEqual({
+      internal: { available: true, freeKb: 898_470, totalKb: 962_560 },
+      usb: { available: false, freeKb: 0, totalKb: 0 },
+    })
+
+    // Partial delta omitting ipcam/sdcard preserves storage telemetry
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        nozzle_temper: 45,
+      },
+    }))
+
+    expect(bridge.getState().storage).toEqual({
+      internal: { available: true, freeKb: 898_470, totalKb: 962_560 },
+      usb: { available: false, freeKb: 0, totalKb: 0 },
+    })
+
+    // USB stick inserted
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        sdcard: true,
+        ipcam: {
+          tl_external_free_kb: 12_400_000,
+          tl_external_total_kb: 31_200_000,
+        },
+      },
+    }))
+
+    expect(bridge.getState().storage).toEqual({
+      internal: { available: true, freeKb: 898_470, totalKb: 962_560 },
+      usb: { available: true, freeKb: 12_400_000, totalKb: 31_200_000 },
+    })
+
+    // USB stick removed via sdcard: false delta without ipcam clears USB capacity
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        sdcard: false,
+      },
+    }))
+
+    expect(bridge.getState().storage).toEqual({
+      internal: { available: true, freeKb: 898_470, totalKb: 962_560 },
+      usb: { available: false, freeKb: 0, totalKb: 0 },
+    })
+
+    // External capacity alone marks USB available even without sdcard flag
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ipcam: {
+          tl_external_total_kb: 16_000_000,
+          tl_external_free_kb: 8_000_000,
+        },
+      },
+    }))
+    expect(bridge.getState().storage.usb).toEqual({
+      available: true,
+      freeKb: 8_000_000,
+      totalKb: 16_000_000,
     })
   })
 })

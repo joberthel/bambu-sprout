@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FtpsNotFoundError } from '../src/ftps.js'
-import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
+import { MockBambuBridge, MockFtpsClient, MockStorageClient } from '../src/mock.js'
 
 describe('mockBambuBridge', () => {
   afterEach(() => {
@@ -39,6 +39,18 @@ describe('mockBambuBridge', () => {
       id: '254',
       trayType: 'TPU',
       traySubBrands: 'TPU 95A HF',
+    })
+    expect(state.storage).toEqual({
+      internal: {
+        available: true,
+        freeKb: 898_470,
+        totalKb: 962_560,
+      },
+      usb: {
+        available: true,
+        freeKb: 12_400_000,
+        totalKb: 31_200_000,
+      },
     })
 
     state.nozzleTemp = 999
@@ -447,13 +459,16 @@ describe('mockBambuBridge', () => {
 })
 
 describe('mockFtpsClient', () => {
-  it('returns sample print files, supports directory filters, and streams sample timelapses', async () => {
-    const ftps = new MockFtpsClient()
+  it('returns sample print files and timelapses across internal and USB storage and streams sample timelapses', async () => {
+    const ftps = new MockStorageClient()
+    expect(ftps).toBeInstanceOf(MockFtpsClient)
 
     const prints = await ftps.listPrintFiles()
-    expect(prints.length).toBeGreaterThanOrEqual(2)
+    expect(prints.length).toBeGreaterThanOrEqual(4)
     expect(prints.some(file => file.name.endsWith('.3mf'))).toBe(true)
     expect(prints.some(file => file.name.endsWith('.gcode'))).toBe(true)
+    expect(prints.some(file => file.storage === 'internal')).toBe(true)
+    expect(prints.some(file => file.storage === 'usb')).toBe(true)
     expect(prints[0]?.path).toBe(`/${prints[0]?.name}`)
 
     const cachedPrints = await ftps.listPrintFiles('/cache')
@@ -463,11 +478,16 @@ describe('mockFtpsClient', () => {
     expect(onlyModelPrints.every(file => file.path.startsWith('/model/'))).toBe(true)
 
     const timelapses = await ftps.listTimelapses()
-    expect(timelapses.length).toBeGreaterThanOrEqual(1)
+    expect(timelapses.length).toBeGreaterThanOrEqual(2)
     expect(timelapses.every(file => file.name.endsWith('.mp4'))).toBe(true)
+    expect(timelapses.some(file => file.storage === 'internal')).toBe(true)
+    expect(timelapses.some(file => file.storage === 'usb')).toBe(true)
     expect(timelapses[0]?.path).toBe(`/timelapse/${timelapses[0]?.name}`)
 
-    const stream = await ftps.streamTimelapse(timelapses[0]!.name)
+    const internalTimelapse = timelapses.find(file => file.storage === 'internal')!
+    const usbTimelapse = timelapses.find(file => file.storage === 'usb')!
+
+    const stream = await ftps.streamTimelapse(internalTimelapse.name, { storage: 'internal' })
     const chunks: Buffer[] = []
     for await (const chunk of stream) {
       chunks.push(Buffer.isBuffer(chunk)
@@ -478,6 +498,8 @@ describe('mockFtpsClient', () => {
     expect(bytes.length).toBeGreaterThan(8)
     expect(bytes.subarray(4, 8).toString('ascii')).toBe('ftyp')
 
+    await expect(ftps.streamTimelapse(internalTimelapse.name, { storage: 'usb' })).rejects.toBeInstanceOf(FtpsNotFoundError)
+    await expect(ftps.streamTimelapse(usbTimelapse.name, { storage: 'internal' })).rejects.toBeInstanceOf(FtpsNotFoundError)
     await expect(ftps.streamTimelapse('../secret.mp4')).rejects.toThrow('Invalid timelapse filename')
     await expect(ftps.streamTimelapse('nonexistent.mp4')).rejects.toBeInstanceOf(FtpsNotFoundError)
 
