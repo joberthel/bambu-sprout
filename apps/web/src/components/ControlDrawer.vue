@@ -23,11 +23,45 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import AlertDialog from '@/components/ui/AlertDialog.vue'
-import Button from '@/components/ui/Button.vue'
-import Card from '@/components/ui/Card.vue'
-import Drawer from '@/components/ui/Drawer.vue'
-import Slider from '@/components/ui/Slider.vue'
+import {
+  Alert,
+  AlertAction,
+  AlertDescription,
+} from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import {
+  Drawer,
+  DrawerClose,
+  DrawerContent,
+  DrawerDescription,
+  DrawerHeader,
+  DrawerTitle,
+} from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Separator } from '@/components/ui/separator'
+import { Slider } from '@/components/ui/slider'
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from '@/components/ui/toggle-group'
 
 type PendingAction
   = | 'pause'
@@ -376,8 +410,8 @@ function openStopDialog(): void {
 async function confirmStop(): Promise<void> {
   if (!isJobActive.value || controlsDisabled.value)
     return
-  await sendAction('stop', '/api/printer/stop')
-  if (!disposed)
+  const ok = await sendAction('stop', '/api/printer/stop')
+  if (ok && !disposed)
     stopDialogOpen.value = false
 }
 
@@ -443,6 +477,8 @@ async function applyCustomTemperature(target: TemperatureTarget): Promise<void> 
 }
 
 function handleFanInput(fan: FanTarget, value: number): void {
+  if (committingFans.value[fan])
+    return
   draggingFans.value[fan] = true
   fanDrafts.value[fan] = value
 }
@@ -498,463 +534,557 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Card class="space-y-4">
-    <div class="flex items-center justify-between gap-2">
-      <h2 class="text-sm font-semibold text-zinc-200">
+  <Card>
+    <CardHeader class="items-center">
+      <CardTitle class="text-sm font-semibold">
         Printer Controls
-      </h2>
-      <Button
-        size="sm"
-        variant="secondary"
-        aria-label="Chamber light"
-        :aria-pressed="telemetry.chamberLightOn"
-        :disabled="controlsDisabled"
-        class="h-9 gap-1.5 px-3"
-        :class="telemetry.chamberLightOn
-          ? 'border border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-          : 'border border-zinc-700/80'"
-        @click="toggleChamberLight"
-      >
-        <Lightbulb class="h-3.5 w-3.5" />
-        <span>{{ telemetry.chamberLightOn ? 'Light On' : 'Light Off' }}</span>
-      </Button>
-    </div>
-
-    <div
-      v-if="readOnly"
-      role="status"
-      class="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-    >
-      <Lock class="h-3.5 w-3.5 shrink-0 text-amber-300" />
-      <span>Read-only mode is active. Printer controls are disabled.</span>
-    </div>
-
-    <div
-      v-else-if="!printerConnected"
-      role="status"
-      class="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs text-zinc-400"
-    >
-      <WifiOff class="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-      <span>Printer is offline. Controls will unlock when connected.</span>
-    </div>
-
-    <div
-      v-if="feedbackError && !drawerOpen"
-      role="alert"
-      class="flex items-center justify-between gap-2 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-    >
-      <div class="flex min-w-0 items-center gap-2">
-        <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
-        <span class="break-words">{{ feedbackError }}</span>
-      </div>
-      <button
-        type="button"
-        aria-label="Dismiss error"
-        class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-        @click="dismissFeedback"
-      >
-        <X class="h-3.5 w-3.5" />
-      </button>
-    </div>
-
-    <div class="grid grid-cols-2 gap-2.5">
-      <Button
-        :variant="pauseResumeMode === 'idle' ? 'secondary' : 'default'"
-        :disabled="pauseResumeDisabled"
-        class="h-11 gap-2"
-        @click="handlePauseResume"
-      >
-        <Pause
-          v-if="pauseResumeMode === 'pause'"
-          class="h-4 w-4"
-        />
-        <Play
-          v-else-if="pauseResumeMode === 'resume'"
-          class="h-4 w-4"
-        />
-        <span>{{ pauseResumeLabel }}</span>
-      </Button>
-
-      <Button
-        variant="destructive"
-        :disabled="stopDisabled"
-        class="h-11 gap-2"
-        @click="openStopDialog"
-      >
-        <Square class="h-3.5 w-3.5" />
-        <span>Stop</span>
-      </Button>
-    </div>
-
-    <div class="space-y-2">
-      <p class="flex items-center gap-1.5 text-xs text-zinc-400">
-        <Gauge class="h-3.5 w-3.5 text-zinc-500" />
-        <span>Print Speed</span>
-      </p>
-      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      </CardTitle>
+      <CardAction>
         <Button
-          v-for="option in speedOptions"
-          :key="option.level"
           size="sm"
-          :variant="telemetry.speedLevel === option.level ? 'default' : 'secondary'"
-          :aria-pressed="telemetry.speedLevel === option.level"
+          :variant="telemetry.chamberLightOn ? 'outline' : 'secondary'"
+          aria-label="Chamber light"
+          :aria-pressed="telemetry.chamberLightOn"
           :disabled="controlsDisabled"
-          class="h-10"
-          @click="selectSpeed(option.level)"
+          class="h-9 gap-1.5 px-3"
+          :class="telemetry.chamberLightOn
+            ? 'border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 hover:text-amber-100'
+            : ''"
+          @click="toggleChamberLight"
         >
-          {{ option.label }}
+          <Lightbulb class="size-3.5" />
+          <span>{{ telemetry.chamberLightOn ? 'Light On' : 'Light Off' }}</span>
+        </Button>
+      </CardAction>
+    </CardHeader>
+
+    <CardContent class="space-y-4">
+      <Alert
+        v-if="readOnly"
+        role="status"
+        class="border-amber-500/30 bg-amber-500/10 text-amber-200"
+      >
+        <Lock class="size-3.5 text-amber-300" />
+        <AlertDescription class="text-xs text-amber-200">
+          Read-only mode is active. Printer controls are disabled.
+        </AlertDescription>
+      </Alert>
+
+      <Alert
+        v-else-if="!printerConnected"
+        role="status"
+        class="border-border bg-muted/50 text-muted-foreground"
+      >
+        <WifiOff class="size-3.5 text-muted-foreground" />
+        <AlertDescription class="text-xs">
+          Printer is offline. Controls will unlock when connected.
+        </AlertDescription>
+      </Alert>
+
+      <Alert
+        v-if="feedbackError && !drawerOpen"
+        variant="destructive"
+        class="border-destructive/40 bg-destructive/10"
+      >
+        <AlertCircle class="size-3.5" />
+        <AlertDescription class="break-words text-xs">
+          {{ feedbackError }}
+        </AlertDescription>
+        <AlertAction class="top-1.5 right-1.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Dismiss error"
+            class="text-destructive hover:bg-destructive/20 hover:text-destructive"
+            @click="dismissFeedback"
+          >
+            <X class="size-3.5" />
+          </Button>
+        </AlertAction>
+      </Alert>
+
+      <div class="grid grid-cols-2 gap-2.5">
+        <Button
+          :variant="pauseResumeMode === 'idle' ? 'secondary' : 'default'"
+          :disabled="pauseResumeDisabled"
+          class="h-11 gap-2"
+          @click="handlePauseResume"
+        >
+          <Pause
+            v-if="pauseResumeMode === 'pause'"
+            class="size-4"
+          />
+          <Play
+            v-else-if="pauseResumeMode === 'resume'"
+            class="size-4"
+          />
+          <span>{{ pauseResumeLabel }}</span>
+        </Button>
+
+        <Button
+          variant="destructive"
+          :disabled="stopDisabled"
+          class="h-11 gap-2"
+          @click="openStopDialog"
+        >
+          <Square class="size-3.5" />
+          <span>Stop</span>
         </Button>
       </div>
-    </div>
 
-    <div class="border-t border-zinc-800/80 pt-3">
+      <div class="space-y-2">
+        <p class="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Gauge class="size-3.5" />
+          <span>Print Speed</span>
+        </p>
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          :spacing="2"
+          :model-value="String(telemetry.speedLevel)"
+          :disabled="controlsDisabled"
+          aria-label="Print speed"
+          class="grid w-full grid-cols-2 gap-2 sm:grid-cols-4"
+          @update:model-value="(v) => { if (v) selectSpeed(Number(v) as 1 | 2 | 3 | 4) }"
+        >
+          <ToggleGroupItem
+            v-for="option in speedOptions"
+            :key="option.level"
+            :value="String(option.level)"
+            class="h-10 w-full border-border bg-secondary/40 text-foreground hover:bg-secondary data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary/90 data-[state=on]:hover:text-primary-foreground"
+          >
+            {{ option.label }}
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
+
+      <Separator />
+
       <Button
-        variant="secondary"
-        class="h-11 w-full justify-between border border-zinc-700/80 bg-zinc-900/90 px-3.5 hover:bg-zinc-800"
+        variant="outline"
+        class="h-11 w-full justify-between px-3.5"
         @click="drawerOpen = true"
       >
-        <span class="flex items-center gap-2 text-sm font-medium text-zinc-100">
-          <SlidersHorizontal class="h-4 w-4 text-emerald-400" />
+        <span class="flex items-center gap-2 text-sm font-medium text-foreground">
+          <SlidersHorizontal class="size-4 text-primary" />
           <span>Advanced Controls</span>
         </span>
-        <span class="text-xs font-normal text-zinc-400">
+        <Badge
+          variant="secondary"
+          class="font-normal text-muted-foreground"
+        >
           Jog, Temps &amp; Fans
-        </span>
+        </Badge>
       </Button>
-    </div>
+    </CardContent>
 
-    <Drawer
-      v-model:open="drawerOpen"
-      title="Advanced Controls"
-      description="Bounded temperatures, cooling fans, and XY/Z motion."
-    >
-      <div class="space-y-6">
-        <div
-          v-if="readOnly"
-          role="status"
-          class="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
-          <Lock class="h-3.5 w-3.5 shrink-0 text-amber-300" />
-          <span>Read-only mode is active. Controls are locked.</span>
-        </div>
-
-        <div
-          v-else-if="!printerConnected"
-          role="status"
-          class="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-400"
-        >
-          <WifiOff class="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-          <span>Printer is offline. Controls will unlock when connected.</span>
-        </div>
-
-        <div
-          v-if="feedbackError"
-          role="alert"
-          class="sticky top-0 z-20 rounded-lg border border-rose-500/40 bg-zinc-950/95 shadow-md shadow-black/40 backdrop-blur-sm"
-        >
-          <div class="flex items-center justify-between gap-2 rounded-lg bg-rose-500/15 px-3 py-2 text-xs text-rose-200">
-            <div class="flex min-w-0 items-center gap-2">
-              <AlertCircle class="h-3.5 w-3.5 shrink-0 text-rose-400" />
-              <span class="break-words">{{ feedbackError }}</span>
-            </div>
-            <button
-              type="button"
-              aria-label="Dismiss error"
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-rose-300 transition hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400"
-              @click="dismissFeedback"
-            >
-              <X class="h-3.5 w-3.5" />
-            </button>
+    <Drawer v-model:open="drawerOpen">
+      <DrawerContent class="mx-auto max-w-2xl max-h-[85dvh]">
+        <DrawerHeader class="sticky top-0 z-10 flex-row items-start justify-between gap-3 border-b border-border bg-popover/95 pb-3 text-left backdrop-blur-sm group-data-[swipe-direction=down]/drawer-content:text-left">
+          <div class="space-y-1">
+            <DrawerTitle>Advanced Controls</DrawerTitle>
+            <DrawerDescription>
+              Bounded temperatures, cooling fans, and XY/Z motion.
+            </DrawerDescription>
           </div>
-        </div>
-
-        <!-- Temperatures -->
-        <section class="space-y-3">
-          <div class="flex items-center justify-between gap-2">
-            <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              <Thermometer class="h-3.5 w-3.5 text-orange-400" />
-              <span>Temperatures</span>
-            </h3>
-            <span class="text-[11px] tabular-nums text-zinc-500">
-              Nozzle 0–{{ NOZZLE_MAX_TEMP }}°C · Bed 0–{{ BED_MAX_TEMP }}°C
-            </span>
-          </div>
-
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <DrawerClose as-child>
             <Button
-              v-for="preset in temperaturePresets"
-              :key="preset.id"
-              variant="secondary"
-              :disabled="controlsDisabled"
-              class="h-auto flex-col items-start gap-0.5 border border-zinc-800 bg-zinc-900/90 px-3 py-2 text-left hover:bg-zinc-800"
-              @click="applyTemperaturePreset(preset)"
+              variant="ghost"
+              size="icon"
+              aria-label="Close drawer"
+              class="shrink-0"
             >
-              <span class="flex items-center gap-1 text-xs font-semibold text-zinc-100">
-                <Snowflake
-                  v-if="preset.isCooldown"
-                  class="h-3.5 w-3.5 text-sky-400"
-                />
-                <Flame
-                  v-else
-                  class="h-3.5 w-3.5 text-orange-400"
-                />
-                <span>{{ preset.label }}</span>
-              </span>
-              <span class="text-[11px] font-normal tabular-nums text-zinc-400">
-                {{ preset.nozzle }}°C / {{ preset.bed }}°C
-              </span>
+              <X class="size-4" />
             </Button>
-          </div>
+          </DrawerClose>
+        </DrawerHeader>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <form
-              novalidate
-              class="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3"
-              @submit.prevent="applyCustomTemperature('nozzle')"
+        <div class="overflow-y-auto px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+          <div class="space-y-6">
+            <Alert
+              v-if="readOnly"
+              role="status"
+              class="border-amber-500/30 bg-amber-500/10 text-amber-200"
             >
-              <div class="flex items-baseline justify-between gap-2">
-                <label
-                  :for="nozzleInputId"
-                  class="text-xs font-medium text-zinc-200"
-                >
-                  Nozzle Target
-                </label>
-                <span class="text-[11px] tabular-nums text-zinc-400">
-                  {{ telemetry.nozzleTemp.toFixed(1) }}°C / {{ telemetry.nozzleTargetTemp }}°C
-                </span>
-              </div>
-              <div class="flex items-center gap-2">
-                <input
-                  :id="nozzleInputId"
-                  v-model="nozzleInput"
-                  type="number"
-                  inputmode="numeric"
-                  min="0"
-                  :max="NOZZLE_MAX_TEMP"
-                  step="1"
-                  :disabled="controlsDisabled"
-                  class="h-10 min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm tabular-nums text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-                  @input="dirtyTargets.nozzle = true"
-                >
+              <Lock class="size-3.5 text-amber-300" />
+              <AlertDescription class="text-xs text-amber-200">
+                Read-only mode is active. Controls are locked.
+              </AlertDescription>
+            </Alert>
+
+            <Alert
+              v-else-if="!printerConnected"
+              role="status"
+              class="border-border bg-muted/50 text-muted-foreground"
+            >
+              <WifiOff class="size-3.5 text-muted-foreground" />
+              <AlertDescription class="text-xs">
+                Printer is offline. Controls will unlock when connected.
+              </AlertDescription>
+            </Alert>
+
+            <Alert
+              v-if="feedbackError"
+              variant="destructive"
+              class="sticky top-0 z-20 border-destructive/40 bg-card/95 shadow-md backdrop-blur-sm"
+            >
+              <AlertCircle class="size-3.5" />
+              <AlertDescription class="break-words text-xs">
+                {{ feedbackError }}
+              </AlertDescription>
+              <AlertAction class="top-1.5 right-1.5">
                 <Button
-                  type="submit"
-                  size="sm"
-                  :disabled="controlsDisabled"
-                  class="h-10 px-3.5"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Dismiss error"
+                  class="text-destructive hover:bg-destructive/20 hover:text-destructive"
+                  @click="dismissFeedback"
                 >
-                  Apply
+                  <X class="size-3.5" />
+                </Button>
+              </AlertAction>
+            </Alert>
+
+            <!-- Temperatures -->
+            <section class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <Thermometer class="size-3.5 text-orange-400" />
+                  <span>Temperatures</span>
+                </h3>
+                <Badge
+                  variant="secondary"
+                  class="font-normal tabular-nums text-muted-foreground"
+                >
+                  Nozzle 0–{{ NOZZLE_MAX_TEMP }}°C · Bed 0–{{ BED_MAX_TEMP }}°C
+                </Badge>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <Button
+                  v-for="preset in temperaturePresets"
+                  :key="preset.id"
+                  variant="outline"
+                  :disabled="controlsDisabled"
+                  class="h-auto flex-col items-start gap-0.5 px-3 py-2 text-left"
+                  @click="applyTemperaturePreset(preset)"
+                >
+                  <span class="flex items-center gap-1 text-xs font-semibold text-foreground">
+                    <Snowflake
+                      v-if="preset.isCooldown"
+                      class="size-3.5 text-sky-400"
+                    />
+                    <Flame
+                      v-else
+                      class="size-3.5 text-orange-400"
+                    />
+                    <span>{{ preset.label }}</span>
+                  </span>
+                  <span class="text-[11px] font-normal tabular-nums text-muted-foreground">
+                    {{ preset.nozzle }}°C / {{ preset.bed }}°C
+                  </span>
                 </Button>
               </div>
-            </form>
 
-            <form
-              novalidate
-              class="space-y-2 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3"
-              @submit.prevent="applyCustomTemperature('bed')"
-            >
-              <div class="flex items-baseline justify-between gap-2">
-                <label
-                  :for="bedInputId"
-                  class="text-xs font-medium text-zinc-200"
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <form
+                  novalidate
+                  class="space-y-2 rounded-xl border border-border bg-muted/40 p-3"
+                  @submit.prevent="applyCustomTemperature('nozzle')"
                 >
-                  Heatbed Target
-                </label>
-                <span class="text-[11px] tabular-nums text-zinc-400">
-                  {{ telemetry.bedTemp.toFixed(1) }}°C / {{ telemetry.bedTargetTemp }}°C
-                </span>
+                  <div class="flex items-baseline justify-between gap-2">
+                    <Label
+                      :for="nozzleInputId"
+                      class="text-xs font-medium text-foreground"
+                    >
+                      Nozzle Target
+                    </Label>
+                    <span class="text-[11px] tabular-nums text-muted-foreground">
+                      {{ telemetry.nozzleTemp.toFixed(1) }}°C / {{ telemetry.nozzleTargetTemp }}°C
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <Input
+                      :id="nozzleInputId"
+                      :model-value="nozzleInput"
+                      type="number"
+                      inputmode="numeric"
+                      min="0"
+                      :max="NOZZLE_MAX_TEMP"
+                      step="1"
+                      :disabled="controlsDisabled"
+                      class="h-10 min-w-0 flex-1 bg-background tabular-nums"
+                      @update:model-value="(val) => { nozzleInput = val; dirtyTargets.nozzle = true }"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      :disabled="controlsDisabled"
+                      class="h-10 px-3.5"
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                </form>
+
+                <form
+                  novalidate
+                  class="space-y-2 rounded-xl border border-border bg-muted/40 p-3"
+                  @submit.prevent="applyCustomTemperature('bed')"
+                >
+                  <div class="flex items-baseline justify-between gap-2">
+                    <Label
+                      :for="bedInputId"
+                      class="text-xs font-medium text-foreground"
+                    >
+                      Heatbed Target
+                    </Label>
+                    <span class="text-[11px] tabular-nums text-muted-foreground">
+                      {{ telemetry.bedTemp.toFixed(1) }}°C / {{ telemetry.bedTargetTemp }}°C
+                    </span>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <Input
+                      :id="bedInputId"
+                      :model-value="bedInput"
+                      type="number"
+                      inputmode="numeric"
+                      min="0"
+                      :max="BED_MAX_TEMP"
+                      step="1"
+                      :disabled="controlsDisabled"
+                      class="h-10 min-w-0 flex-1 bg-background tabular-nums"
+                      @update:model-value="(val) => { bedInput = val; dirtyTargets.bed = true }"
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      :disabled="controlsDisabled"
+                      class="h-10 px-3.5"
+                    >
+                      Apply
+                    </Button>
+                  </div>
+                </form>
               </div>
-              <div class="flex items-center gap-2">
-                <input
-                  :id="bedInputId"
-                  v-model="bedInput"
-                  type="number"
-                  inputmode="numeric"
-                  min="0"
-                  :max="BED_MAX_TEMP"
-                  step="1"
-                  :disabled="controlsDisabled"
-                  class="h-10 min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 text-sm tabular-nums text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-                  @input="dirtyTargets.bed = true"
+            </section>
+
+            <Separator />
+
+            <!-- Fans -->
+            <section class="space-y-3">
+              <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                <Fan class="size-3.5 text-sky-400" />
+                <span>Fans</span>
+              </h3>
+
+              <div
+                data-reka-swipe-ignore
+                class="space-y-4 rounded-xl border border-border bg-muted/40 p-3.5"
+              >
+                <div
+                  v-for="fan in fanControls"
+                  :key="fan.key"
+                  class="space-y-2.5"
                 >
-                <Button
-                  type="submit"
-                  size="sm"
-                  :disabled="controlsDisabled"
-                  class="h-10 px-3.5"
-                >
-                  Apply
-                </Button>
+                  <div class="flex items-center justify-between gap-2 text-xs">
+                    <span class="font-medium text-foreground">
+                      {{ fan.label }}
+                    </span>
+                    <span class="font-semibold tabular-nums text-foreground">
+                      {{ fanDrafts[fan.key] }}%
+                    </span>
+                  </div>
+                  <Slider
+                    :model-value="[fanDrafts[fan.key]]"
+                    :min="0"
+                    :max="100"
+                    :step="1"
+                    :disabled="controlsDisabled"
+                    :aria-label="fan.label"
+                    @update:model-value="(val) => { if (val?.[0] !== undefined) handleFanInput(fan.key, val[0]) }"
+                    @value-commit="(val) => { if (val[0] !== undefined) handleFanCommit(fan.key, val[0]) }"
+                    @pointerup="releaseFanDrag(fan.key)"
+                    @pointercancel="cancelFanDrag(fan.key)"
+                    @focusout="releaseFanDrag(fan.key)"
+                  />
+                </div>
               </div>
-            </form>
+            </section>
+
+            <Separator />
+
+            <!-- Jog-Dial & Homing -->
+            <section class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  <Move class="size-3.5 text-primary" />
+                  <span>Jog &amp; Homing</span>
+                </h3>
+                <Badge
+                  v-if="axesLockReason"
+                  variant="outline"
+                  class="border-amber-500/35 bg-amber-500/10 text-amber-200"
+                >
+                  {{ axesLockReason }}
+                </Badge>
+              </div>
+
+              <div class="space-y-2">
+                <p class="text-xs text-muted-foreground">
+                  Step size
+                </p>
+                <ToggleGroup
+                  type="single"
+                  variant="outline"
+                  :spacing="2"
+                  :model-value="String(selectedStep)"
+                  :disabled="axesDisabled"
+                  aria-label="Jog step size"
+                  class="grid w-full grid-cols-4 gap-2"
+                  @update:model-value="(v) => { if (v) selectedStep = Number(v) as JogStep }"
+                >
+                  <ToggleGroupItem
+                    v-for="step in stepOptions"
+                    :key="step"
+                    :value="String(step)"
+                    class="h-10 w-full border-border bg-secondary/40 tabular-nums text-foreground hover:bg-secondary data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary/90 data-[state=on]:hover:text-primary-foreground"
+                  >
+                    {{ step }} mm
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+
+              <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-xl border border-border bg-muted/40 p-3.5">
+                <div class="mx-auto grid w-full max-w-[240px] grid-cols-3 gap-2">
+                  <div />
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move Y +${selectedStep} mm`"
+                    class="h-12 flex-col gap-0.5 px-2"
+                    @click="jogAxis('Y', 1)"
+                  >
+                    <ArrowUp class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">+Y</span>
+                  </Button>
+                  <div />
+
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move X -${selectedStep} mm`"
+                    class="h-12 flex-col gap-0.5 px-2"
+                    @click="jogAxis('X', -1)"
+                  >
+                    <ArrowLeft class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">-X</span>
+                  </Button>
+
+                  <Button
+                    variant="default"
+                    :disabled="axesDisabled"
+                    aria-label="Home all axes"
+                    class="h-12 flex-col gap-0.5 px-2"
+                    @click="homeAllAxes"
+                  >
+                    <Home class="size-4" />
+                    <span class="text-[10px] leading-none">Home</span>
+                  </Button>
+
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move X +${selectedStep} mm`"
+                    class="h-12 flex-col gap-0.5 px-2"
+                    @click="jogAxis('X', 1)"
+                  >
+                    <ArrowRight class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">+X</span>
+                  </Button>
+
+                  <div />
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move Y -${selectedStep} mm`"
+                    class="h-12 flex-col gap-0.5 px-2"
+                    @click="jogAxis('Y', -1)"
+                  >
+                    <ArrowDown class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">-Y</span>
+                  </Button>
+                  <div />
+                </div>
+
+                <div class="flex flex-col items-center gap-2 border-l border-border pl-4">
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move Z +${selectedStep} mm`"
+                    class="h-12 w-16 flex-col gap-0.5 px-2"
+                    @click="jogAxis('Z', 1)"
+                  >
+                    <ArrowUp class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">Z+</span>
+                  </Button>
+
+                  <span class="flex h-12 items-center justify-center text-xs font-medium tabular-nums text-muted-foreground">
+                    Z
+                  </span>
+
+                  <Button
+                    variant="secondary"
+                    :disabled="axesDisabled"
+                    :aria-label="`Move Z -${selectedStep} mm`"
+                    class="h-12 w-16 flex-col gap-0.5 px-2"
+                    @click="jogAxis('Z', -1)"
+                  >
+                    <ArrowDown class="size-4" />
+                    <span class="text-[10px] leading-none text-muted-foreground">Z-</span>
+                  </Button>
+                </div>
+              </div>
+            </section>
           </div>
-        </section>
-
-        <!-- Fans -->
-        <section class="space-y-3 border-t border-zinc-800/80 pt-5">
-          <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-            <Fan class="h-3.5 w-3.5 text-sky-400" />
-            <span>Fans</span>
-          </h3>
-
-          <div class="space-y-3 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3.5">
-            <Slider
-              v-for="fan in fanControls"
-              :key="fan.key"
-              :model-value="fanDrafts[fan.key]"
-              :label="fan.label"
-              unit="%"
-              :min="0"
-              :max="100"
-              :step="1"
-              :disabled="controlsDisabled"
-              @update:model-value="value => handleFanInput(fan.key, value)"
-              @change="value => handleFanCommit(fan.key, value)"
-              @pointerup="releaseFanDrag(fan.key)"
-              @pointercancel="cancelFanDrag(fan.key)"
-              @focusout="releaseFanDrag(fan.key)"
-            />
-          </div>
-        </section>
-
-        <!-- Jog-Dial & Homing -->
-        <section class="space-y-3 border-t border-zinc-800/80 pt-5">
-          <div class="flex items-center justify-between gap-2">
-            <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              <Move class="h-3.5 w-3.5 text-emerald-400" />
-              <span>Jog &amp; Homing</span>
-            </h3>
-            <span
-              v-if="axesLockReason"
-              class="text-[11px] font-medium text-amber-300/90"
-            >
-              {{ axesLockReason }}
-            </span>
-          </div>
-
-          <div class="space-y-2">
-            <p class="text-xs text-zinc-400">
-              Step size
-            </p>
-            <div class="grid grid-cols-4 gap-2">
-              <Button
-                v-for="step in stepOptions"
-                :key="step"
-                size="sm"
-                :variant="selectedStep === step ? 'default' : 'secondary'"
-                :aria-pressed="selectedStep === step"
-                :disabled="axesDisabled"
-                class="h-10 tabular-nums"
-                @click="selectedStep = step"
-              >
-                {{ step }} mm
-              </Button>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-xl border border-zinc-800/90 bg-zinc-900/60 p-3.5">
-            <div class="mx-auto grid w-full max-w-[240px] grid-cols-3 gap-2">
-              <div />
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move Y +${selectedStep} mm`"
-                class="h-12 flex-col gap-0.5 px-2"
-                @click="jogAxis('Y', 1)"
-              >
-                <ArrowUp class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">+Y</span>
-              </Button>
-              <div />
-
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move X -${selectedStep} mm`"
-                class="h-12 flex-col gap-0.5 px-2"
-                @click="jogAxis('X', -1)"
-              >
-                <ArrowLeft class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">-X</span>
-              </Button>
-
-              <Button
-                variant="default"
-                :disabled="axesDisabled"
-                aria-label="Home all axes"
-                class="h-12 flex-col gap-0.5 px-2"
-                @click="homeAllAxes"
-              >
-                <Home class="h-4 w-4" />
-                <span class="text-[10px] leading-none">Home</span>
-              </Button>
-
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move X +${selectedStep} mm`"
-                class="h-12 flex-col gap-0.5 px-2"
-                @click="jogAxis('X', 1)"
-              >
-                <ArrowRight class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">+X</span>
-              </Button>
-
-              <div />
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move Y -${selectedStep} mm`"
-                class="h-12 flex-col gap-0.5 px-2"
-                @click="jogAxis('Y', -1)"
-              >
-                <ArrowDown class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">-Y</span>
-              </Button>
-              <div />
-            </div>
-
-            <div class="flex flex-col items-center gap-2 border-l border-zinc-800 pl-4">
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move Z +${selectedStep} mm`"
-                class="h-12 w-16 flex-col gap-0.5 px-2"
-                @click="jogAxis('Z', 1)"
-              >
-                <ArrowUp class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">Z+</span>
-              </Button>
-
-              <span class="flex h-12 items-center justify-center text-xs font-medium tabular-nums text-zinc-400">
-                Z
-              </span>
-
-              <Button
-                variant="secondary"
-                :disabled="axesDisabled"
-                :aria-label="`Move Z -${selectedStep} mm`"
-                class="h-12 w-16 flex-col gap-0.5 px-2"
-                @click="jogAxis('Z', -1)"
-              >
-                <ArrowDown class="h-4 w-4" />
-                <span class="text-[10px] leading-none text-zinc-300">Z-</span>
-              </Button>
-            </div>
-          </div>
-        </section>
-      </div>
+        </div>
+      </DrawerContent>
     </Drawer>
 
     <AlertDialog
-      v-model:open="stopDialogOpen"
-      title="Stop current print?"
-      description="This cannot be resumed. The active print job will be canceled immediately."
-      confirm-label="Stop Print"
-      cancel-label="Keep Printing"
-      confirm-variant="destructive"
-      :loading="pendingAction === 'stop'"
-      :disabled="controlsDisabled || !isJobActive"
-      @confirm="confirmStop"
-    />
+      :open="stopDialogOpen"
+      @update:open="(v) => { if (pendingAction !== 'stop') stopDialogOpen = v }"
+    >
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Stop current print?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This cannot be resumed. The active print job will be canceled immediately.
+          </AlertDialogDescription>
+          <Alert
+            v-if="feedbackError"
+            variant="destructive"
+            class="border-destructive/35 bg-destructive/10"
+          >
+            <AlertCircle class="size-4" />
+            <AlertDescription class="text-xs">
+              {{ feedbackError }}
+            </AlertDescription>
+          </Alert>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel :disabled="pendingAction === 'stop'">
+            Keep Printing
+          </AlertDialogCancel>
+          <Button
+            variant="destructive"
+            :disabled="pendingAction === 'stop' || controlsDisabled || !isJobActive"
+            @click="confirmStop"
+          >
+            {{ pendingAction === 'stop' ? 'Stopping...' : 'Stop Print' }}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   </Card>
 </template>
