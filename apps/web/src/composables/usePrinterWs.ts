@@ -202,6 +202,23 @@ export function usePrinterWs() {
     }
   }
 
+  // Behind Cloudflare Access an expired session makes /api/* redirect to the
+  // login page. The service worker would keep serving the cached shell, so we
+  // unregister it and reload to let the browser navigate to the login screen.
+  async function recoverFromExpiredAuth(): Promise<void> {
+    const key = 'auth-recovery-at'
+    const last = Number(sessionStorage.getItem(key) ?? 0)
+    if (Date.now() - last < 30_000)
+      return
+    sessionStorage.setItem(key, String(Date.now()))
+    try {
+      const regs = await navigator.serviceWorker?.getRegistrations() ?? []
+      await Promise.all(regs.map(r => r.unregister()))
+    }
+    catch {}
+    window.location.reload()
+  }
+
   async function fetchServerMeta(): Promise<void> {
     if (disposed)
       return
@@ -209,7 +226,13 @@ export function usePrinterWs() {
     try {
       const response = await fetch('/api/health', {
         signal: healthAbortController.signal,
+        redirect: 'manual',
+        cache: 'no-store',
       })
+      if (response.type === 'opaqueredirect' || response.status === 401 || response.status === 403) {
+        void recoverFromExpiredAuth()
+        return
+      }
       if (disposed || !response.ok)
         return
       const data = await response.json() as HealthResponse
@@ -297,8 +320,10 @@ export function usePrinterWs() {
         return
       wsConnected.value = false
       socket = null
-      if (!disposed)
+      if (!disposed) {
+        void fetchServerMeta()
         scheduleReconnect()
+      }
     })
   }
 
