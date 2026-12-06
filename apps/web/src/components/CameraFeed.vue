@@ -405,7 +405,7 @@ onBeforeUnmount(() => {
             Camera stream unavailable
           </p>
           <p class="max-w-xs text-xs leading-relaxed text-zinc-400">
-            Make sure go2rtc is running and no other viewer (such as Bambu Studio) is using the P2S camera stream.
+            Make sure go2rtc is running and LAN Only Liveview is enabled on the printer.
           </p>
         </div>
         <button
