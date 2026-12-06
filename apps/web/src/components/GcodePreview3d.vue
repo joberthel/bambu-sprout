@@ -10,8 +10,16 @@ import {
 } from '@lucide/vue'
 import { init as initGcodePreview } from 'gcode-preview'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import Button from '@/components/ui/Button.vue'
-import Slider from '@/components/ui/Slider.vue'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Slider } from '@/components/ui/slider'
+import { Toggle } from '@/components/ui/toggle'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { normalizeBambuGcodeForPreview } from '@/lib/gcodeNormalize'
 
 export interface PreviewToolLegendItem {
@@ -245,23 +253,28 @@ onBeforeUnmount(() => {
   <div class="space-y-3">
     <div
       ref="containerRef"
-      class="relative h-72 w-full overflow-hidden rounded-xl border border-zinc-800 bg-zinc-900 sm:h-80"
+      data-reka-swipe-ignore
+      class="relative h-72 w-full overflow-hidden rounded-xl border border-border bg-zinc-900 sm:h-80"
     >
       <canvas
         ref="canvasRef"
+        data-reka-swipe-ignore
         class="block h-full w-full touch-none"
         aria-label="Interactive 3D G-code layer preview"
       />
 
       <div
         v-if="webglError"
-        class="absolute inset-0 flex items-center justify-center bg-zinc-950/90 p-4 text-center text-xs text-rose-300"
+        class="absolute inset-0 flex items-center justify-center bg-background/90 p-4 text-center text-xs text-destructive"
       >
         {{ webglError }}
       </div>
 
       <div class="pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
-        <span class="inline-flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950/85 px-2 py-1 text-[11px] font-medium tabular-nums text-zinc-200 backdrop-blur-xs">
+        <Badge
+          variant="outline"
+          class="border-zinc-800 bg-zinc-950/85 px-2 py-1 text-[11px] font-medium tabular-nums text-zinc-200 backdrop-blur-xs"
+        >
           <Layers class="h-3 w-3 text-emerald-400" />
           <span>Layer {{ currentLayer }} / {{ totalLayers }}</span>
           <span
@@ -270,19 +283,29 @@ onBeforeUnmount(() => {
           >
             ({{ currentLayerHeightMm.toFixed(2) }}mm)
           </span>
-        </span>
+        </Badge>
       </div>
 
       <div class="absolute top-2.5 right-2.5 flex items-center gap-1.5">
-        <button
-          type="button"
-          title="Reset 3D camera"
-          aria-label="Reset 3D camera"
-          class="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950/85 text-zinc-300 backdrop-blur-xs transition hover:border-zinc-700 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-          @click="resetCamera"
-        >
-          <RotateCcw class="h-3.5 w-3.5" />
-        </button>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                aria-label="Reset 3D camera"
+                class="border-zinc-800 bg-zinc-950/85 text-zinc-300 backdrop-blur-xs hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
+                @click="resetCamera"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              Reset 3D camera
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       </div>
 
       <div class="pointer-events-none absolute bottom-2 left-2.5 rounded bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-400">
@@ -291,12 +314,15 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Layer scrubber & playback -->
-    <div class="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-3">
+    <div
+      data-reka-swipe-ignore
+      class="space-y-2.5 rounded-xl border border-border bg-card/60 p-3"
+    >
       <div class="flex items-center gap-2">
         <Button
-          size="sm"
+          size="icon"
           variant="secondary"
-          class="h-8 w-8 shrink-0 px-0"
+          class="shrink-0"
           aria-label="Previous layer"
           :disabled="currentLayer <= 1"
           @click="stepLayer(-1)"
@@ -304,21 +330,25 @@ onBeforeUnmount(() => {
           <ChevronLeft class="h-4 w-4" />
         </Button>
 
-        <div class="min-w-0 flex-1">
+        <div
+          data-reka-swipe-ignore
+          class="min-w-0 flex-1 px-1"
+        >
           <Slider
-            v-model="currentLayer"
+            :model-value="[currentLayer]"
             :min="1"
-            :max="totalLayers"
+            :max="Math.max(2, totalLayers)"
             :step="1"
+            :disabled="totalLayers <= 1"
             aria-label="Preview layer"
-            @input="stopAnimation"
+            @update:model-value="(val) => { if (val?.[0] !== undefined) { stopAnimation(); currentLayer = val[0] } }"
           />
         </div>
 
         <Button
-          size="sm"
+          size="icon"
           variant="secondary"
-          class="h-8 w-8 shrink-0 px-0"
+          class="shrink-0"
           aria-label="Next layer"
           :disabled="currentLayer >= totalLayers"
           @click="stepLayer(1)"
@@ -341,41 +371,32 @@ onBeforeUnmount(() => {
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
         <div class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            :aria-pressed="singleLayerMode"
-            class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors"
-            :class="singleLayerMode
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'"
-            @click="singleLayerMode = !singleLayerMode"
+          <Toggle
+            v-model="singleLayerMode"
+            variant="outline"
+            size="sm"
+            class="text-[11px] data-[state=on]:border-emerald-500/40 data-[state=on]:bg-emerald-500/15 data-[state=on]:text-emerald-600 dark:data-[state=on]:text-emerald-300"
           >
             Single Layer Only
-          </button>
+          </Toggle>
 
-          <button
-            type="button"
-            :aria-pressed="showTravel"
-            class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors"
-            :class="showTravel
-              ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'"
-            @click="showTravel = !showTravel"
+          <Toggle
+            v-model="showTravel"
+            variant="outline"
+            size="sm"
+            class="text-[11px] data-[state=on]:border-sky-500/40 data-[state=on]:bg-sky-500/15 data-[state=on]:text-sky-600 dark:data-[state=on]:text-sky-300"
           >
             Travel Moves
-          </button>
+          </Toggle>
 
-          <button
-            type="button"
-            :aria-pressed="renderTubes"
-            class="rounded-md border px-2.5 py-1 text-[11px] font-medium transition-colors"
-            :class="renderTubes
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-              : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:text-zinc-200'"
-            @click="renderTubes = !renderTubes"
+          <Toggle
+            v-model="renderTubes"
+            variant="outline"
+            size="sm"
+            class="text-[11px] data-[state=on]:border-emerald-500/40 data-[state=on]:bg-emerald-500/15 data-[state=on]:text-emerald-600 dark:data-[state=on]:text-emerald-300"
           >
             3D Extrusion
-          </button>
+          </Toggle>
         </div>
 
         <div
@@ -385,10 +406,10 @@ onBeforeUnmount(() => {
           <span
             v-for="item in legend"
             :key="item.slotIndex"
-            class="inline-flex items-center gap-1.5 text-[11px] text-zinc-300"
+            class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
           >
             <span
-              class="h-2.5 w-2.5 rounded-full border border-white/20"
+              class="h-2.5 w-2.5 rounded-full border border-border"
               :style="{ backgroundColor: item.colorHex }"
             />
             <span>{{ item.label }}</span>
