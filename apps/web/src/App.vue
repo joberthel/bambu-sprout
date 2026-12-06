@@ -133,13 +133,19 @@ const progressBarClass = computed(() => {
 <template>
   <main class="safe-area-shell mx-auto flex min-h-dvh max-w-2xl flex-col gap-4">
     <div
-      v-if="isOffline"
       role="status"
       aria-live="polite"
-      class="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+      :class="isOffline
+        ? 'flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200'
+        : 'sr-only'"
     >
-      <WifiOff class="h-3.5 w-3.5 shrink-0 text-amber-400" />
-      <span>Device is offline. Live telemetry and controls will resume when connectivity returns.</span>
+      <template v-if="isOffline">
+        <WifiOff
+          class="h-3.5 w-3.5 shrink-0 text-amber-400"
+          aria-hidden="true"
+        />
+        <span>Device is offline. Live telemetry and controls will resume when connectivity returns.</span>
+      </template>
     </div>
 
     <header class="flex flex-col gap-2.5">

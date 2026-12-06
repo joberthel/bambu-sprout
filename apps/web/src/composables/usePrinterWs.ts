@@ -241,8 +241,8 @@ export function usePrinterWs() {
     })
   }
 
-  function handleVisibilityChange(): void {
-    if (disposed || document.visibilityState !== 'visible')
+  function reconnectNow(): void {
+    if (disposed)
       return
     if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
       clearReconnectTimer()
@@ -252,8 +252,19 @@ export function usePrinterWs() {
     }
   }
 
+  function handleVisibilityChange(): void {
+    if (document.visibilityState !== 'visible')
+      return
+    reconnectNow()
+  }
+
+  function handleOnline(): void {
+    reconnectNow()
+  }
+
   onMounted(() => {
     document.addEventListener('visibilitychange', handleVisibilityChange)
+    window.addEventListener('online', handleOnline)
     void fetchServerMeta()
     connect()
   })
@@ -261,6 +272,7 @@ export function usePrinterWs() {
   onBeforeUnmount(() => {
     disposed = true
     document.removeEventListener('visibilitychange', handleVisibilityChange)
+    window.removeEventListener('online', handleOnline)
     clearReconnectTimer()
     healthAbortController?.abort()
     socket?.close()
