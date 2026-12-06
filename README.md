@@ -20,7 +20,7 @@ On the printer touchscreen (**Settings → Network / LAN**), enable:
 
 Note your printer's **IP Address**, **Serial Number**, and **Access Code** from the network screen.
 
-> **Camera note:** The P2S RTSPS server only supports a single active consumer at a time. If Bambu Studio or OrcaSlicer is actively streaming the camera, `go2rtc` will not be able to connect until that viewer closes. Bambu Sprout aborts upstream camera requests immediately when you close the tab.
+> **Camera note:** `go2rtc` remuxes the P2S RTSPS stream (port `322`) to fMP4 for mobile browsers and works alongside desktop viewers such as Bambu Studio. Bambu Sprout aborts upstream camera requests when tabs close or move to the background to save bandwidth and battery.
 
 ## Local Development
 
