@@ -665,7 +665,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     const contentType = upstream.headers.get('content-type') ?? 'video/mp4'
     reply.header('content-type', contentType)
-    reply.header('cache-control', 'no-store')
+    // no-transform + x-accel-buffering keep proxies (Cloudflare, nginx) from buffering the live stream.
+    reply.header('cache-control', 'no-store, no-transform')
+    reply.header('x-accel-buffering', 'no')
 
     const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0])
     upstreamStream = nodeStream
@@ -674,6 +676,65 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     nodeStream.once('error', cleanup)
 
     return reply.send(nodeStream)
+  })
+
+  // Low-latency live view: relays go2rtc's MSE websocket (fragmented MP4 over WS) to the browser.
+  app.get('/api/camera/ws', { websocket: true }, (socket) => {
+    const upstreamUrl = new URL('/api/ws?src=bambu', options.go2rtcUrl)
+    upstreamUrl.protocol = upstreamUrl.protocol === 'https:'
+      ? 'wss:'
+      : 'ws:'
+
+    const upstream = new globalThis.WebSocket(upstreamUrl)
+    upstream.binaryType = 'arraybuffer'
+    const pending: string[] = []
+    let closed = false
+
+    function teardown(): void {
+      if (closed)
+        return
+      closed = true
+      activeStreamTeardowns.delete(teardown)
+      pending.length = 0
+      try {
+        upstream.close()
+      }
+      catch {}
+      if (socket.readyState === socket.OPEN || socket.readyState === socket.CONNECTING)
+        socket.close()
+    }
+
+    activeStreamTeardowns.add(teardown)
+
+    upstream.addEventListener('open', () => {
+      for (const message of pending.splice(0))
+        upstream.send(message)
+    })
+    upstream.addEventListener('message', (event) => {
+      if (closed || socket.readyState !== socket.OPEN)
+        return
+      if (typeof event.data === 'string')
+        socket.send(event.data)
+      else
+        socket.send(Buffer.from(event.data as ArrayBuffer), { binary: true })
+    })
+    upstream.addEventListener('close', teardown)
+    upstream.addEventListener('error', teardown)
+
+    socket.on('message', (data, isBinary) => {
+      // Only the text control messages (e.g. {"type":"mse"}) travel upstream.
+      if (isBinary || closed)
+        return
+      const message = data.toString()
+      if (message.length > 4096)
+        return
+      if (upstream.readyState === upstream.OPEN)
+        upstream.send(message)
+      else
+        pending.push(message)
+    })
+    socket.on('close', teardown)
+    socket.on('error', teardown)
   })
 
   app.get('/api/camera/snapshot.jpg', async (_request, reply) => {

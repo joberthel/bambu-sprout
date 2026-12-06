@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import type { MseStreamHandle } from '@/lib/mseStream'
 import { Lightbulb, Maximize2, Minimize2, RefreshCw, VideoOff } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
+import { isMseSupported, startMseStream } from '@/lib/mseStream'
 
 type PlaybackState = 'loading' | 'live' | 'reconnecting' | 'error'
 
@@ -27,6 +29,10 @@ const initiallyVisible = typeof document === 'undefined' || document.visibilityS
 const initialStamp = Date.now()
 const containerRef = ref<HTMLElement | null>(null)
 const videoRef = ref<HTMLVideoElement | null>(null)
+
+// MSE (websocket) gives low latency; progressive MP4 stays as fallback for browsers without MediaSource.
+const useMse = isMseSupported()
+let mseHandle: MseStreamHandle | null = null
 
 const playbackState = ref<PlaybackState>(initiallyVisible ? 'loading' : 'reconnecting')
 const streamKey = ref(0)
@@ -133,7 +139,25 @@ function clearLightErrorTimer(): void {
   }
 }
 
+function attachMseStream(): void {
+  const generation = streamKey.value
+  void nextTick(() => {
+    const video = videoRef.value
+    if (!useMse || disposed || !video || generation !== streamKey.value || !streamUrl.value)
+      return
+    mseHandle?.close()
+    mseHandle = startMseStream(video, {
+      onFailure: () => {
+        mseHandle = null
+        retryOrFail()
+      },
+    })
+  })
+}
+
 function releaseActiveVideo(): void {
+  mseHandle?.close()
+  mseHandle = null
   const video = videoRef.value
   if (!video)
     return
@@ -181,6 +205,7 @@ function reloadStream(nextState: 'loading' | 'reconnecting' = 'loading'): void {
   posterUrl.value = `/api/camera/snapshot.jpg?t=${stamp}`
   streamUrl.value = `/api/camera/stream.mp4?t=${stamp}`
   streamKey.value += 1
+  attachMseStream()
   startLoadWatchdog()
 }
 
@@ -352,8 +377,10 @@ onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
   handleFullscreenChange()
-  if (document.visibilityState === 'visible')
+  if (document.visibilityState === 'visible') {
+    attachMseStream()
     startLoadWatchdog()
+  }
 })
 
 onBeforeUnmount(() => {
@@ -379,7 +406,7 @@ onBeforeUnmount(() => {
         v-if="playbackState !== 'error'"
         :key="streamKey"
         ref="videoRef"
-        :src="streamUrl"
+        :src="useMse ? undefined : streamUrl"
         :poster="posterUrl"
         autoplay
         muted

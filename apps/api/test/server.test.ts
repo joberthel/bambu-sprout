@@ -7,6 +7,8 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
+import fastifyWebsocket from '@fastify/websocket'
+import Fastify from 'fastify'
 import { describe, expect, it, vi } from 'vitest'
 import { parseEnv } from '../src/env.js'
 import { FtpsNotFoundError } from '../src/ftps.js'
@@ -158,7 +160,7 @@ describe('buildServer', () => {
     const okRes = await app.inject({ method: 'GET', url: '/api/camera/stream.mp4' })
     expect(okRes.statusCode).toBe(200)
     expect(okRes.headers['content-type']).toContain('video/mp4')
-    expect(okRes.headers['cache-control']).toBe('no-store')
+    expect(okRes.headers['cache-control']).toBe('no-store, no-transform')
     expect(okRes.body).toBe('mp4-bytes')
 
     const [firstUrl, firstInit] = fetchImpl.mock.calls[0] as [URL, RequestInit]
@@ -448,7 +450,7 @@ describe('buildServer', () => {
     const streamRes = await httpGet(`${address}/api/camera/stream.mp4`)
     expect(streamRes.statusCode).toBe(200)
     expect(streamRes.headers['content-type']).toBe('video/mp4')
-    expect(streamRes.headers['cache-control']).toBe('no-store')
+    expect(streamRes.headers['cache-control']).toBe('no-store, no-transform')
     expect(streamRes.body).toEqual(mp4Payload)
 
     const snapshotRes = await httpGet(`${address}/api/camera/snapshot.jpg`)
@@ -1726,5 +1728,56 @@ describe('registerShutdownHandlers', () => {
     expect(onExit).toHaveBeenCalledWith(1)
 
     unregister()
+  })
+})
+
+describe('camera websocket proxy', () => {
+  it('relays text and binary messages between the browser and go2rtc', async () => {
+    const upstream = Fastify()
+    await upstream.register(fastifyWebsocket)
+    const received: string[] = []
+    upstream.get('/api/ws', { websocket: true }, (socket, request) => {
+      expect((request.query as { src?: string }).src).toBe('bambu')
+      socket.on('message', (data: Buffer) => {
+        received.push(data.toString())
+        socket.send('{"type":"mse","value":"video/mp4; codecs=\\"avc1.640029\\""}')
+        socket.send(Buffer.from([1, 2, 3]), { binary: true })
+      })
+    })
+    const upstreamAddress = await upstream.listen({ port: 0, host: '127.0.0.1' })
+
+    const app = await buildServer({
+      bridge: createFakeBridge(),
+      ftps: createFakeFtps(),
+      go2rtcUrl: upstreamAddress,
+    })
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    const client = new WebSocket(`${address.replace('http', 'ws')}/api/camera/ws`)
+    client.binaryType = 'arraybuffer'
+    const messages: unknown[] = []
+    const done = new Promise<void>((resolve, reject) => {
+      client.addEventListener('open', () => client.send('{"type":"mse","value":"avc1.640029"}'))
+      client.addEventListener('message', (event) => {
+        messages.push(event.data)
+        if (messages.length === 2)
+          resolve()
+      })
+      client.addEventListener('error', () => reject(new Error('ws error')))
+    })
+
+    try {
+      await done
+      expect(received).toEqual(['{"type":"mse","value":"avc1.640029"}'])
+      expect(messages[0]).toContain('"type":"mse"')
+      expect([
+        ...new Uint8Array(messages[1] as ArrayBuffer),
+      ]).toEqual([1, 2, 3])
+    }
+    finally {
+      client.close()
+      await app.close()
+      await upstream.close()
+    }
   })
 })
