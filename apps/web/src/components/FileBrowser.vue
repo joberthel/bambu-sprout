@@ -2,6 +2,7 @@
 import type { ComponentPublicInstance } from 'vue'
 import type { TabItem } from '@/components/ui/Tabs.vue'
 import type { PrinterStorageState, StoragePoolState } from '@/composables/usePrinterWs'
+import type { PrinterFile, StorageSource } from '@/lib/printerFiles'
 import {
   AlertCircle,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
   Play,
   RefreshCw,
   Search,
+  Upload,
   Usb,
   X,
 } from '@lucide/vue'
@@ -22,16 +24,16 @@ import Button from '@/components/ui/Button.vue'
 import Card from '@/components/ui/Card.vue'
 import Drawer from '@/components/ui/Drawer.vue'
 import Tabs from '@/components/ui/Tabs.vue'
+import UploadPrintDrawer from '@/components/UploadPrintDrawer.vue'
+import {
+  BUSY_OR_UNKNOWN_STATES,
+  formatCapacityKb,
+  formatFileSize,
+  getExtensionBadge,
+  parsePlateNumber,
+} from '@/lib/printerFiles'
 
-export type StorageSource = 'internal' | 'usb'
-
-export interface PrinterFile {
-  name: string
-  path: string
-  size: number
-  modifiedAt: string
-  storage: StorageSource
-}
+export type { PrinterFile, StorageSource }
 
 interface FilesResponse {
   prints?: PrinterFile[]
@@ -63,12 +65,6 @@ const props = withDefaults(defineProps<{
   }),
 })
 
-const BUSY_OR_UNKNOWN_STATES = new Set([
-  'RUNNING',
-  'PREPARE',
-  'PAUSE',
-  'UNKNOWN',
-])
 const FEEDBACK_DISMISS_MS = 6_000
 
 const baseId = useId()
@@ -89,6 +85,7 @@ const previewVideoEl = ref<HTMLVideoElement | null>(null)
 // Remote print modal state
 const selectedPrintFile = ref<PrinterFile | null>(null)
 const printDrawerOpen = ref(false)
+const uploadDrawerOpen = ref(false)
 const plateNumber = ref<string | number>('1')
 const bedLeveling = ref(true)
 const flowCalibration = ref(false)
@@ -135,6 +132,18 @@ const isPrinterBusyOrUnknown = computed(() =>
   BUSY_OR_UNKNOWN_STATES.has(props.gcodeState),
 )
 
+const canUploadFile = computed(() =>
+  props.printerConnected && !props.readOnly,
+)
+
+const uploadDisabledReason = computed(() => {
+  if (props.readOnly)
+    return 'Disabled in read-only mode'
+  if (!props.printerConnected)
+    return 'Printer is offline'
+  return ''
+})
+
 const canStartPrint = computed(() =>
   props.printerConnected && !props.readOnly && !isPrinterBusyOrUnknown.value,
 )
@@ -154,16 +163,6 @@ const printDisabledReason = computed(() => {
 const isSelectedThreeMf = computed(() =>
   selectedPrintFile.value !== null && /\.3mf$/i.test(selectedPrintFile.value.name),
 )
-
-function parsePlateNumber(raw: string | number): number | null {
-  const trimmed = String(raw).trim()
-  if (!/^\d+$/.test(trimmed))
-    return null
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 32)
-    return null
-  return parsed
-}
 
 const parsedPlateNumber = computed(() => parsePlateNumber(plateNumber.value))
 
@@ -203,39 +202,6 @@ const filteredTimelapses = computed(() => {
   })
 })
 
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0)
-    return '0 B'
-  if (bytes < 1024)
-    return `${Math.round(bytes)} B`
-  const kb = bytes / 1024
-  if (kb < 1024) {
-    return `${kb < 10
-      ? kb.toFixed(1)
-      : Math.round(kb)} KB`
-  }
-  const mb = kb / 1024
-  if (mb < 1024) {
-    return `${mb < 10
-      ? mb.toFixed(1)
-      : Math.round(mb)} MB`
-  }
-  return `${(mb / 1024).toFixed(2)} GB`
-}
-
-function formatCapacityKb(kb: number): string {
-  if (!Number.isFinite(kb) || kb <= 0)
-    return '0 MB'
-  const mb = kb / 1024
-  if (mb < 1024) {
-    return `${mb < 10
-      ? mb.toFixed(1)
-      : Math.round(mb)} MB`
-  }
-  const gb = mb / 1024
-  return `${gb.toFixed(1)} GB`
-}
-
 function formatStorageSummary(pool: StoragePoolState, unavailableLabel: string): string {
   if (!pool.available)
     return unavailableLabel
@@ -268,13 +234,6 @@ function getFolderLabel(file: PrinterFile): string {
   if (lastSlash <= 0)
     return '/'
   return file.path.slice(0, lastSlash)
-}
-
-function getExtensionBadge(filename: string): string {
-  const dot = filename.lastIndexOf('.')
-  return dot >= 0
-    ? filename.slice(dot + 1).toUpperCase()
-    : 'FILE'
 }
 
 function fileItemKey(file: PrinterFile): string {
@@ -443,6 +402,19 @@ function handleTabChange(value: string): void {
   }
 }
 
+function handleFileUploaded(payload: { file: PrinterFile, startedPrint: boolean }): void {
+  teardownPreviewVideo()
+  previewKey.value = null
+  activeTab.value = 'prints'
+  const targetLabel = getStorageLabel(payload.file.storage)
+  showSuccessMessage(
+    payload.startedPrint
+      ? `Uploaded & started print: ${payload.file.name}`
+      : `Uploaded to ${targetLabel}: ${payload.file.name}`,
+  )
+  void refresh()
+}
+
 async function submitStartPrint(): Promise<void> {
   const file = selectedPrintFile.value
   if (!file || startingPrint.value || !canStartPrint.value)
@@ -558,16 +530,29 @@ onBeforeUnmount(() => {
           Internal Storage &amp; USB Stick models and timelapses
         </p>
       </div>
-      <Button
-        size="sm"
-        variant="secondary"
-        :disabled="loading"
-        class="shrink-0 gap-1.5"
-        @click="refresh"
-      >
-        <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
-        <span>{{ loading ? 'Loading...' : 'Refresh' }}</span>
-      </Button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="default"
+          :disabled="!canUploadFile"
+          :title="canUploadFile ? 'Upload sliced .3mf or .gcode file' : uploadDisabledReason"
+          class="gap-1.5"
+          @click="uploadDrawerOpen = true"
+        >
+          <Upload class="h-3.5 w-3.5" />
+          <span>Upload</span>
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          :disabled="loading"
+          class="gap-1.5"
+          @click="refresh"
+        >
+          <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" />
+          <span>{{ loading ? 'Loading...' : 'Refresh' }}</span>
+        </Button>
+      </div>
     </div>
 
     <!-- Storage Capacity Strip -->
@@ -1049,5 +1034,17 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </Drawer>
+
+    <UploadPrintDrawer
+      :open="uploadDrawerOpen"
+      :gcode-state="gcodeState"
+      :printer-connected="printerConnected"
+      :read-only="readOnly"
+      :has-ams="hasAms"
+      :storage="storage"
+      :preferred-storage="storageFilter === 'all' ? undefined : storageFilter"
+      @update:open="uploadDrawerOpen = $event"
+      @uploaded="handleFileUploaded"
+    />
   </Card>
 </template>
