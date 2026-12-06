@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/joberthel/bambu-sprout/compare/v1.0.0...v1.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **web:** recover from expired Cloudflare Access session ([7ad2a29](https://github.com/joberthel/bambu-sprout/commit/7ad2a29011b475ab6f581a15cc05dcee0ab5ac85))
+
 ## 1.0.0 (2026-12-06)
 
 
