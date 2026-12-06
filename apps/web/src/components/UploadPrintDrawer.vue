@@ -11,10 +11,23 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import Badge from '@/components/ui/Badge.vue'
-import Button from '@/components/ui/Button.vue'
-import Drawer from '@/components/ui/Drawer.vue'
-import Progress from '@/components/ui/Progress.vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Drawer,
+  DrawerContent,
+  DrawerDescription,
+  DrawerFooter,
+  DrawerHeader,
+  DrawerTitle,
+} from '@/components/ui/drawer'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Progress } from '@/components/ui/progress'
+import { Separator } from '@/components/ui/separator'
+import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   BUSY_OR_UNKNOWN_STATES,
   formatCapacityKb,
@@ -63,6 +76,11 @@ const baseId = useId()
 const fileInputId = `${baseId}-file`
 const plateInputId = `${baseId}-plate`
 const plateErrorId = `${baseId}-plate-error`
+const startAfterUploadId = `${baseId}-start-after-upload`
+const bedLevelingId = `${baseId}-bed-leveling`
+const flowCalibrationId = `${baseId}-flow-calibration`
+const recordTimelapseId = `${baseId}-record-timelapse`
+const useAmsId = `${baseId}-use-ams`
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
@@ -228,6 +246,11 @@ function onDrop(event: DragEvent): void {
   handlePickedFile(event.dataTransfer?.files?.[0])
 }
 
+function handleTargetStorageChange(value: unknown): void {
+  if (value === 'internal' || value === 'usb')
+    targetStorage.value = value
+}
+
 function cancelActiveRequests(): void {
   if (activeXhr) {
     activeXhr.abort()
@@ -381,14 +404,14 @@ async function submitUpload(): Promise<void> {
     emit('update:open', false)
   }
   catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError')
-      return
     if (uploadedFile) {
       emit('uploaded', {
         file: uploadedFile,
         startedPrint: false,
       })
     }
+    if (err instanceof DOMException && err.name === 'AbortError')
+      return
     uploadError.value = err instanceof Error
       ? err.message
       : 'Failed to upload file'
@@ -444,302 +467,307 @@ onBeforeUnmount(() => {
 <template>
   <Drawer
     :open="open"
-    title="Upload Sliced File"
-    description="Send a .3mf, .gcode.3mf, or .gcode file to printer storage"
     @update:open="(next) => { if (!next) closeDrawer() }"
   >
-    <form
-      novalidate
-      class="space-y-4"
-      @submit.prevent="submitUpload"
-    >
-      <!-- File Picker / Dropzone -->
-      <div>
-        <input
-          :id="fileInputId"
-          ref="fileInputRef"
-          type="file"
-          accept=".3mf,.gcode"
-          class="sr-only"
-          :disabled="uploading"
-          @change="onFileInputChange"
-        >
+    <DrawerContent class="mx-auto max-w-2xl max-h-[85dvh]">
+      <DrawerHeader>
+        <DrawerTitle>Upload Sliced File</DrawerTitle>
+        <DrawerDescription>
+          Send a .3mf, .gcode.3mf, or .gcode file to printer storage
+        </DrawerDescription>
+      </DrawerHeader>
 
-        <div
-          v-if="!selectedFile"
-          class="rounded-xl border border-dashed p-5 text-center transition-colors"
-          :class="isDragging
-            ? 'border-emerald-500 bg-emerald-500/10'
-            : 'border-zinc-700 bg-zinc-900/40 hover:border-zinc-600'"
-          @dragover.prevent="isDragging = true"
-          @dragleave.prevent="isDragging = false"
-          @drop.prevent="onDrop"
-        >
-          <Upload class="mx-auto h-6 w-6 text-emerald-400" aria-hidden="true" />
-          <p class="mt-2 text-xs font-medium text-zinc-200">
-            Choose or drop a sliced file
-          </p>
-          <p class="mt-0.5 text-[11px] text-zinc-500">
-            Supports .3mf, .gcode.3mf, and .gcode
-          </p>
-          <label
-            :for="fileInputId"
-            class="mt-3 inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-zinc-800 px-3 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 focus-within:ring-2 focus-within:ring-emerald-500"
-          >
-            Browse Files
-          </label>
-        </div>
-
-        <div
-          v-else
-          class="space-y-1.5 rounded-xl border border-zinc-800/80 bg-zinc-900/60 px-3 py-2.5"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex min-w-0 items-center gap-2">
-              <FileBox class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              <span class="truncate text-xs font-medium text-zinc-100" :title="targetFilename">
-                {{ targetFilename }}
-              </span>
-            </div>
-            <button
-              type="button"
-              aria-label="Remove selected file"
-              :disabled="uploading"
-              class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200 disabled:opacity-40"
-              @click="clearSelectedFile"
-            >
-              <X class="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
-            <Badge variant="secondary" class="px-1.5 py-0 text-[10px] font-medium">
-              {{ getExtensionBadge(targetFilename) }}
-            </Badge>
-            <span class="tabular-nums">{{ formatFileSize(selectedFile.size) }}</span>
-          </div>
-          <p v-if="wasFilenameSanitized" class="text-[11px] text-amber-300/90">
-            Filename adjusted from "{{ selectedFile.name }}" for printer compatibility.
-          </p>
-        </div>
-      </div>
-
-      <!-- Target Storage -->
-      <div class="space-y-1.5">
-        <span class="block text-xs font-medium text-zinc-300">
-          Target Storage
-        </span>
-        <div
-          role="radiogroup"
-          aria-label="Target printer storage"
-          class="grid grid-cols-1 gap-2 sm:grid-cols-2"
-        >
-          <button
-            type="button"
-            role="radio"
-            :aria-checked="targetStorage === 'internal'"
-            :disabled="uploading || !storage.internal.available"
-            class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-            :class="targetStorage === 'internal'
-              ? 'border-sky-500/50 bg-sky-500/10 text-zinc-100'
-              : 'border-zinc-800 bg-zinc-900/40 text-zinc-300 hover:border-zinc-700'"
-            @click="targetStorage = 'internal'"
-          >
-            <span class="flex items-center gap-2">
-              <HardDrive class="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-              <span>
-                <span class="block text-xs font-medium">Internal Storage</span>
-                <span class="block text-[11px] text-zinc-400">
-                  {{ storage.internal.available
-                    ? (storage.internal.totalKb > 0 ? `${formatCapacityKb(storage.internal.freeKb)} free` : 'Available')
-                    : 'Unavailable' }}
-                </span>
-              </span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="radio"
-            :aria-checked="targetStorage === 'usb'"
-            :disabled="uploading || !storage.usb.available"
-            class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
-            :class="targetStorage === 'usb'
-              ? 'border-emerald-500/50 bg-emerald-500/10 text-zinc-100'
-              : 'border-zinc-800 bg-zinc-900/40 text-zinc-300 hover:border-zinc-700'"
-            @click="targetStorage = 'usb'"
-          >
-            <span class="flex items-center gap-2">
-              <Usb class="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              <span>
-                <span class="block text-xs font-medium">USB Stick</span>
-                <span class="block text-[11px] text-zinc-400">
-                  {{ storage.usb.available
-                    ? (storage.usb.totalKb > 0 ? `${formatCapacityKb(storage.usb.freeKb)} free` : 'Available')
-                    : 'Not inserted' }}
-                </span>
-              </span>
-            </span>
-          </button>
-        </div>
-
-        <p v-if="!hasAnyAvailableStorage" class="text-[11px] text-amber-300">
-          No printer storage detected. Wait for telemetry or insert a USB stick.
-        </p>
-        <p v-else-if="storageCapacityWarning" class="text-[11px] text-amber-300">
-          {{ storageCapacityWarning }}
-        </p>
-      </div>
-
-      <!-- Optional Direct Print Start -->
-      <div class="space-y-2">
-        <label
-          class="flex items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2.5"
-          :class="canAutoStartPrint && !uploading ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'"
-        >
+      <form
+        novalidate
+        class="overflow-y-auto px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]"
+        @submit.prevent="submitUpload"
+      >
+        <div class="space-y-4">
+          <!-- File Picker / Dropzone -->
           <div>
-            <span class="block text-xs font-medium text-zinc-200">Start print after upload</span>
-            <span class="block text-[11px] text-zinc-500">
-              {{ canAutoStartPrint
-                ? 'Automatically launch this job once uploaded'
-                : 'Finish or stop the active print first to auto-start' }}
-            </span>
-          </div>
-          <input
-            v-model="startAfterUpload"
-            type="checkbox"
-            :disabled="uploading || !canAutoStartPrint"
-            class="h-4 w-4 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-          >
-        </label>
+            <input
+              :id="fileInputId"
+              ref="fileInputRef"
+              type="file"
+              accept=".3mf,.gcode"
+              class="sr-only"
+              :disabled="uploading"
+              @change="onFileInputChange"
+            >
 
-        <div v-if="startAfterUpload && canAutoStartPrint" class="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-950/60 p-3">
-          <div v-if="isSelectedThreeMf" class="space-y-1.5">
-            <div class="flex items-center justify-between gap-3">
-              <div>
-                <label :for="plateInputId" class="text-xs font-medium text-zinc-200">
-                  Build Plate
-                </label>
-                <p class="text-[11px] text-zinc-500">
-                  Plate index inside the .3mf project (1–32)
+            <div
+              v-if="!selectedFile"
+              class="rounded-xl border border-dashed p-5 text-center transition-colors"
+              :class="isDragging
+                ? 'border-primary bg-primary/10'
+                : 'border-border bg-muted/30 hover:border-muted-foreground/50'"
+              @dragover.prevent="isDragging = true"
+              @dragleave.prevent="isDragging = false"
+              @drop.prevent="onDrop"
+            >
+              <Upload class="mx-auto size-6 text-primary" aria-hidden="true" />
+              <p class="mt-2 text-xs font-medium text-foreground">
+                Choose or drop a sliced file
+              </p>
+              <p class="mt-0.5 text-[11px] text-muted-foreground">
+                Supports .3mf, .gcode.3mf, and .gcode
+              </p>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                class="mt-3"
+                @click="fileInputRef?.click()"
+              >
+                Browse Files
+              </Button>
+            </div>
+
+            <div
+              v-else
+              class="space-y-1.5 rounded-xl border border-border bg-muted/40 px-3 py-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-2">
+                  <FileBox class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span class="truncate text-xs font-medium text-foreground" :title="targetFilename">
+                    {{ targetFilename }}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Remove selected file"
+                  :disabled="uploading"
+                  class="shrink-0 text-muted-foreground"
+                  @click="clearSelectedFile"
+                >
+                  <X class="size-3.5" />
+                </Button>
+              </div>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                <Badge variant="secondary" class="h-auto px-1.5 py-0 text-[10px] font-medium">
+                  {{ getExtensionBadge(targetFilename) }}
+                </Badge>
+                <span class="tabular-nums">{{ formatFileSize(selectedFile.size) }}</span>
+              </div>
+              <p v-if="wasFilenameSanitized" class="text-[11px] text-amber-600 dark:text-amber-300/90">
+                Filename adjusted from "{{ selectedFile.name }}" for printer compatibility.
+              </p>
+            </div>
+          </div>
+
+          <!-- Target Storage -->
+          <div class="space-y-1.5">
+            <span class="block text-xs font-medium text-foreground">
+              Target Storage
+            </span>
+            <ToggleGroup
+              type="single"
+              :model-value="targetStorage"
+              variant="outline"
+              :spacing="2"
+              aria-label="Target printer storage"
+              class="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
+              @update:model-value="handleTargetStorageChange"
+            >
+              <ToggleGroupItem
+                value="internal"
+                :disabled="uploading || !storage.internal.available"
+                class="h-auto w-full justify-start rounded-xl px-3 py-2.5 text-left data-[state=on]:border-sky-500/50 data-[state=on]:bg-sky-500/10 data-[state=on]:text-foreground"
+              >
+                <span class="flex items-center gap-2">
+                  <HardDrive class="size-4 shrink-0 text-sky-400" aria-hidden="true" />
+                  <span>
+                    <span class="block text-xs font-medium">Internal Storage</span>
+                    <span class="block text-[11px] font-normal text-muted-foreground">
+                      {{ storage.internal.available
+                        ? (storage.internal.totalKb > 0 ? `${formatCapacityKb(storage.internal.freeKb)} free` : 'Available')
+                        : 'Unavailable' }}
+                    </span>
+                  </span>
+                </span>
+              </ToggleGroupItem>
+
+              <ToggleGroupItem
+                value="usb"
+                :disabled="uploading || !storage.usb.available"
+                class="h-auto w-full justify-start rounded-xl px-3 py-2.5 text-left data-[state=on]:border-emerald-500/50 data-[state=on]:bg-emerald-500/10 data-[state=on]:text-foreground"
+              >
+                <span class="flex items-center gap-2">
+                  <Usb class="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                  <span>
+                    <span class="block text-xs font-medium">USB Stick</span>
+                    <span class="block text-[11px] font-normal text-muted-foreground">
+                      {{ storage.usb.available
+                        ? (storage.usb.totalKb > 0 ? `${formatCapacityKb(storage.usb.freeKb)} free` : 'Available')
+                        : 'Not inserted' }}
+                    </span>
+                  </span>
+                </span>
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            <Alert
+              v-if="!hasAnyAvailableStorage"
+              class="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            >
+              <AlertCircle class="size-4" />
+              <AlertDescription class="text-xs text-current">
+                No printer storage detected. Wait for telemetry or insert a USB stick.
+              </AlertDescription>
+            </Alert>
+            <Alert
+              v-else-if="storageCapacityWarning"
+              class="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+            >
+              <AlertCircle class="size-4" />
+              <AlertDescription class="text-xs text-current">
+                {{ storageCapacityWarning }}
+              </AlertDescription>
+            </Alert>
+          </div>
+
+          <Separator />
+
+          <!-- Optional Direct Print Start -->
+          <div class="space-y-2">
+            <Label
+              :for="startAfterUploadId"
+              class="justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3 py-2.5"
+              :class="canAutoStartPrint && !uploading ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'"
+            >
+              <div class="space-y-0.5">
+                <span class="block text-xs font-medium text-foreground">Start print after upload</span>
+                <span class="block text-[11px] font-normal text-muted-foreground">
+                  {{ canAutoStartPrint
+                    ? 'Automatically launch this job once uploaded'
+                    : 'Finish or stop the active print first to auto-start' }}
+                </span>
+              </div>
+              <Switch
+                :id="startAfterUploadId"
+                v-model="startAfterUpload"
+                :disabled="uploading || !canAutoStartPrint"
+              />
+            </Label>
+
+            <div
+              v-if="startAfterUpload && canAutoStartPrint"
+              class="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3"
+            >
+              <div v-if="isSelectedThreeMf" class="space-y-1.5">
+                <div class="flex items-center justify-between gap-3">
+                  <div>
+                    <Label :for="plateInputId" class="text-xs font-medium text-foreground">
+                      Build Plate
+                    </Label>
+                    <p class="text-[11px] text-muted-foreground">
+                      Plate index inside the .3mf project (1–32)
+                    </p>
+                  </div>
+                  <Input
+                    :id="plateInputId"
+                    v-model="plateNumber"
+                    type="number"
+                    inputmode="numeric"
+                    min="1"
+                    max="32"
+                    step="1"
+                    :disabled="uploading"
+                    :aria-invalid="plateValidationError ? 'true' : undefined"
+                    :aria-describedby="plateValidationError ? plateErrorId : undefined"
+                    class="h-9 w-20 text-center text-xs font-semibold tabular-nums md:text-xs"
+                  />
+                </div>
+                <p
+                  v-if="plateValidationError"
+                  :id="plateErrorId"
+                  role="alert"
+                  class="text-[11px] text-destructive"
+                >
+                  {{ plateValidationError }}
                 </p>
               </div>
-              <input
-                :id="plateInputId"
-                v-model="plateNumber"
-                type="number"
-                inputmode="numeric"
-                min="1"
-                max="32"
-                step="1"
-                :disabled="uploading"
-                :aria-invalid="plateValidationError ? 'true' : undefined"
-                :aria-describedby="plateValidationError ? plateErrorId : undefined"
-                class="h-9 w-20 rounded-lg border bg-zinc-950 px-2.5 text-center text-xs font-semibold tabular-nums text-zinc-100 focus:outline-none focus:ring-2"
-                :class="plateValidationError
-                  ? 'border-rose-500/70 focus:border-rose-500 focus:ring-rose-500/30'
-                  : 'border-zinc-700 focus:border-emerald-500 focus:ring-emerald-500/30'"
-              >
+
+              <Separator v-if="isSelectedThreeMf" />
+
+              <Label :for="bedLevelingId" class="cursor-pointer justify-between gap-3 py-0.5">
+                <span class="text-xs font-normal text-foreground">Auto Bed Leveling</span>
+                <Switch :id="bedLevelingId" v-model="bedLeveling" :disabled="uploading" />
+              </Label>
+
+              <Label :for="flowCalibrationId" class="cursor-pointer justify-between gap-3 py-0.5">
+                <span class="text-xs font-normal text-foreground">Flow Dynamics Calibration</span>
+                <Switch :id="flowCalibrationId" v-model="flowCalibration" :disabled="uploading" />
+              </Label>
+
+              <Label :for="recordTimelapseId" class="cursor-pointer justify-between gap-3 py-0.5">
+                <span class="text-xs font-normal text-foreground">Record Timelapse</span>
+                <Switch :id="recordTimelapseId" v-model="recordTimelapse" :disabled="uploading" />
+              </Label>
+
+              <Label :for="useAmsId" class="cursor-pointer justify-between gap-3 py-0.5">
+                <span class="text-xs font-normal text-foreground">
+                  Use AMS
+                  <span v-if="!hasAms" class="text-[11px] text-muted-foreground">(external spool if off)</span>
+                </span>
+                <Switch :id="useAmsId" v-model="useAms" :disabled="uploading" />
+              </Label>
             </div>
-            <p
-              v-if="plateValidationError"
-              :id="plateErrorId"
-              role="alert"
-              class="text-[11px] text-rose-300"
-            >
-              {{ plateValidationError }}
-            </p>
           </div>
 
-          <label class="flex cursor-pointer items-center justify-between gap-3 py-1">
-            <span class="text-xs text-zinc-200">Auto Bed Leveling</span>
-            <input
-              v-model="bedLeveling"
-              type="checkbox"
-              :disabled="uploading"
-              class="h-4 w-4 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-            >
-          </label>
+          <!-- Progress -->
+          <div v-if="uploading" class="space-y-1.5 rounded-xl border border-border bg-muted/30 px-3 py-2.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-muted-foreground">{{ uploadPhaseLabel }}</span>
+              <span class="font-semibold tabular-nums text-foreground">{{ uploadPercent }}%</span>
+            </div>
+            <Progress
+              :model-value="uploadPercent"
+              aria-label="Upload progress"
+              class="h-1.5 **:data-[slot=progress-indicator]:bg-emerald-500"
+            />
+          </div>
 
-          <label class="flex cursor-pointer items-center justify-between gap-3 py-1">
-            <span class="text-xs text-zinc-200">Flow Dynamics Calibration</span>
-            <input
-              v-model="flowCalibration"
-              type="checkbox"
-              :disabled="uploading"
-              class="h-4 w-4 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-            >
-          </label>
+          <Alert
+            v-if="uploadError"
+            variant="destructive"
+            class="border-destructive/30 bg-destructive/10"
+          >
+            <AlertCircle class="size-4" />
+            <AlertDescription class="text-xs">
+              {{ uploadError }}
+            </AlertDescription>
+          </Alert>
+        </div>
 
-          <label class="flex cursor-pointer items-center justify-between gap-3 py-1">
-            <span class="text-xs text-zinc-200">Record Timelapse</span>
-            <input
-              v-model="recordTimelapse"
-              type="checkbox"
-              :disabled="uploading"
-              class="h-4 w-4 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-            >
-          </label>
-
-          <label class="flex cursor-pointer items-center justify-between gap-3 py-1">
-            <span class="text-xs text-zinc-200">
-              Use AMS
-              <span v-if="!hasAms" class="text-[11px] text-zinc-500">(external spool if off)</span>
+        <DrawerFooter class="mt-4 flex-col-reverse px-0 pt-1 pb-0 sm:flex-row sm:justify-end">
+          <Button
+            type="button"
+            variant="secondary"
+            class="h-10 w-full sm:w-auto"
+            @click="closeDrawer"
+          >
+            {{ uploading ? 'Cancel Upload' : 'Cancel' }}
+          </Button>
+          <Button
+            type="submit"
+            variant="default"
+            class="h-10 w-full gap-1.5 sm:w-auto"
+            :disabled="uploading || !selectedFile || !canUpload || !selectedStoragePool.available || Boolean(plateValidationError)"
+          >
+            <Play v-if="startAfterUpload" class="size-3.5" />
+            <Upload v-else class="size-3.5" />
+            <span>
+              {{ uploading
+                ? (startAfterUpload ? 'Uploading & Starting...' : 'Uploading...')
+                : (startAfterUpload ? 'Upload & Print' : 'Upload File') }}
             </span>
-            <input
-              v-model="useAms"
-              type="checkbox"
-              :disabled="uploading"
-              class="h-4 w-4 rounded border-zinc-700 bg-zinc-950 accent-emerald-500"
-            >
-          </label>
-        </div>
-      </div>
-
-      <!-- Progress -->
-      <div v-if="uploading" class="space-y-1.5 rounded-xl border border-zinc-800 bg-zinc-900/50 px-3 py-2.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-zinc-300">{{ uploadPhaseLabel }}</span>
-          <span class="font-semibold tabular-nums text-zinc-100">{{ uploadPercent }}%</span>
-        </div>
-        <Progress
-          :model-value="uploadPercent"
-          aria-label="Upload progress"
-          indicator-class="bg-emerald-500"
-        />
-      </div>
-
-      <div
-        v-if="uploadError"
-        role="alert"
-        class="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
-      >
-        <AlertCircle class="h-3.5 w-3.5 shrink-0" />
-        <span>{{ uploadError }}</span>
-      </div>
-
-      <div class="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
-        <Button
-          variant="secondary"
-          class="h-10 w-full sm:w-auto"
-          @click="closeDrawer"
-        >
-          {{ uploading ? 'Cancel Upload' : 'Cancel' }}
-        </Button>
-        <Button
-          type="submit"
-          variant="default"
-          class="h-10 w-full gap-1.5 sm:w-auto"
-          :disabled="uploading || !selectedFile || !canUpload || !selectedStoragePool.available || Boolean(plateValidationError)"
-        >
-          <Play v-if="startAfterUpload" class="h-3.5 w-3.5" />
-          <Upload v-else class="h-3.5 w-3.5" />
-          <span>
-            {{ uploading
-              ? (startAfterUpload ? 'Uploading & Starting...' : 'Uploading...')
-              : (startAfterUpload ? 'Upload & Print' : 'Upload File') }}
-          </span>
-        </Button>
-      </div>
-    </form>
+          </Button>
+        </DrawerFooter>
+      </form>
+    </DrawerContent>
   </Drawer>
 </template>
