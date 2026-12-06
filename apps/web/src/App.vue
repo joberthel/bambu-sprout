@@ -360,7 +360,11 @@ const progressBarClass = computed(() => {
       :printer-connected="telemetry.connected && wsConnected"
       :read-only="serverMeta.readOnly"
     />
-    <AmsStatus :units="telemetry.ams" />
+    <AmsStatus
+      :units="telemetry.ams"
+      :active-tray-id="telemetry.activeTrayId"
+      :external-spool="telemetry.externalSpool"
+    />
     <FileBrowser />
   </main>
 </template>

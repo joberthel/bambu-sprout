@@ -3,14 +3,22 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 export interface AmsTrayState {
   id: string
   trayType?: string
+  traySubBrands?: string
   trayColor?: string
+  cols?: string[]
   remain?: number
+  nozzleTempMin?: number
+  nozzleTempMax?: number
+  dryingTemp?: number
+  dryingTime?: number
 }
 
 export interface AmsUnitState {
   id: string
-  humidity?: string
-  temp?: string
+  humidity?: number
+  humidityRaw?: number
+  temp?: number
+  dryTimeMinutes?: number
   trays: AmsTrayState[]
 }
 
@@ -56,6 +64,8 @@ export interface PrinterTelemetry {
   wifiSignal: string
   hms: HmsAlert[]
   ams: AmsUnitState[]
+  activeTrayId: string | null
+  externalSpool: AmsTrayState | null
 }
 
 interface WsStateMessage {
@@ -98,6 +108,8 @@ const initialTelemetry: PrinterTelemetry = {
   wifiSignal: '',
   hms: [],
   ams: [],
+  activeTrayId: null,
+  externalSpool: null,
 }
 
 export function usePrinterWs() {
@@ -201,6 +213,15 @@ export function usePrinterWs() {
             hms: Array.isArray(message.data.hms)
               ? message.data.hms
               : [],
+            ams: Array.isArray(message.data.ams)
+              ? message.data.ams
+              : [],
+            activeTrayId: typeof message.data.activeTrayId === 'string'
+              ? message.data.activeTrayId
+              : null,
+            externalSpool: message.data.externalSpool && typeof message.data.externalSpool === 'object'
+              ? message.data.externalSpool
+              : null,
           }
         }
         applyMeta(message.meta)
