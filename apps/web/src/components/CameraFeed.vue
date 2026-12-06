@@ -20,7 +20,7 @@ const props = withDefaults(defineProps<{
 const STALL_RECOVERY_MS = 6_000
 const LOAD_WATCHDOG_MS = 12_000
 const ENDED_BACKOFF_BASE_MS = 1_000
-const MAX_ENDED_RETRIES = 4
+const MAX_RETRIES = 4
 const LIGHT_ERROR_DISMISS_MS = 3_500
 
 const initiallyVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
@@ -45,7 +45,7 @@ let loadWatchdogTimer: ReturnType<typeof setTimeout> | null = null
 let endedRetryTimer: ReturnType<typeof setTimeout> | null = null
 let lightErrorTimer: ReturnType<typeof setTimeout> | null = null
 let lightAbortController: AbortController | null = null
-let consecutiveEndedCount = 0
+let consecutiveRetryCount = 0
 let disposed = false
 
 const lightDisabled = computed(() =>
@@ -142,6 +142,20 @@ function releaseActiveVideo(): void {
   video.load()
 }
 
+function retryOrFail(): void {
+  if (disposed || document.visibilityState !== 'visible')
+    return
+  if (consecutiveRetryCount >= MAX_RETRIES) {
+    clearTimers()
+    streamUrl.value = undefined
+    releaseActiveVideo()
+    playbackState.value = 'error'
+    return
+  }
+  consecutiveRetryCount += 1
+  reloadStream('reconnecting')
+}
+
 function startLoadWatchdog(): void {
   clearLoadWatchdogTimer()
   if (disposed || document.visibilityState !== 'visible')
@@ -151,15 +165,8 @@ function startLoadWatchdog(): void {
     loadWatchdogTimer = null
     if (disposed || document.visibilityState !== 'visible')
       return
-    if (playbackState.value === 'loading' || playbackState.value === 'reconnecting') {
-      if (consecutiveEndedCount >= MAX_ENDED_RETRIES) {
-        clearTimers()
-        playbackState.value = 'error'
-        return
-      }
-      consecutiveEndedCount += 1
-      reloadStream('reconnecting')
-    }
+    if (playbackState.value === 'loading' || playbackState.value === 'reconnecting')
+      retryOrFail()
   }, LOAD_WATCHDOG_MS)
 }
 
@@ -167,6 +174,7 @@ function reloadStream(nextState: 'loading' | 'reconnecting' = 'loading'): void {
   if (disposed)
     return
   clearTimers()
+  streamUrl.value = undefined
   releaseActiveVideo()
   playbackState.value = nextState
   const stamp = Date.now()
@@ -177,22 +185,19 @@ function reloadStream(nextState: 'loading' | 'reconnecting' = 'loading'): void {
 }
 
 function handleManualReload(): void {
-  consecutiveEndedCount = 0
+  consecutiveRetryCount = 0
   reloadStream('loading')
 }
 
 function scheduleStallRecovery(): void {
-  if (disposed || document.visibilityState !== 'visible' || playbackState.value === 'error')
+  if (disposed || document.visibilityState !== 'visible' || playbackState.value !== 'live' || stallTimer !== null)
     return
-  if (playbackState.value === 'live')
-    playbackState.value = 'reconnecting'
-  if (stallTimer !== null)
-    return
+  playbackState.value = 'reconnecting'
 
   stallTimer = setTimeout(() => {
     stallTimer = null
-    if (!disposed && document.visibilityState === 'visible' && playbackState.value !== 'live' && playbackState.value !== 'error')
-      reloadStream('reconnecting')
+    if (!disposed && document.visibilityState === 'visible' && playbackState.value === 'reconnecting')
+      retryOrFail()
   }, STALL_RECOVERY_MS)
 }
 
@@ -200,7 +205,7 @@ function handlePlaying(event: Event): void {
   if (disposed || event.target !== videoRef.value)
     return
   clearTimers()
-  consecutiveEndedCount = 0
+  consecutiveRetryCount = 0
   playbackState.value = 'live'
 }
 
@@ -217,13 +222,15 @@ function handleEnded(event: Event): void {
     return
 
   clearTimers()
-  if (consecutiveEndedCount >= MAX_ENDED_RETRIES) {
+  if (consecutiveRetryCount >= MAX_RETRIES) {
+    streamUrl.value = undefined
+    releaseActiveVideo()
     playbackState.value = 'error'
     return
   }
 
-  const delayMs = ENDED_BACKOFF_BASE_MS * (2 ** consecutiveEndedCount)
-  consecutiveEndedCount += 1
+  const delayMs = ENDED_BACKOFF_BASE_MS * (2 ** consecutiveRetryCount)
+  consecutiveRetryCount += 1
   playbackState.value = 'reconnecting'
   endedRetryTimer = setTimeout(() => {
     endedRetryTimer = null
@@ -253,13 +260,13 @@ function handleVisibilityChange(): void {
     return
   if (document.visibilityState === 'hidden') {
     clearTimers()
-    releaseActiveVideo()
     streamUrl.value = undefined
+    releaseActiveVideo()
     playbackState.value = 'reconnecting'
     return
   }
   if (document.visibilityState === 'visible') {
-    consecutiveEndedCount = 0
+    consecutiveRetryCount = 0
     reloadStream('reconnecting')
   }
 }
