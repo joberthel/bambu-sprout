@@ -48,6 +48,18 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
+export function isValidPrintFilename(name: string): boolean {
+  if (name.length === 0 || name.length > 200)
+    return false
+  if (name !== name.trim())
+    return false
+  if (hasControlChar(name) || UNSAFE_PRINT_PATH_CHARS.test(name))
+    return false
+  if (name.includes('/') || name.includes('\\') || name.startsWith('.') || name.includes('..'))
+    return false
+  return PRINT_FILE_EXTENSION.test(name)
+}
+
 export function normalizePrintFilePath(rawPath: string): string | null {
   const trimmed = rawPath.trim()
   if (trimmed.length === 0 || trimmed.length > 512)

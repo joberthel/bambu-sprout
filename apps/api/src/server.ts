@@ -1,10 +1,13 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
-import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import { Buffer } from 'node:buffer'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
+import { mkdtemp, open, rm } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import { Readable } from 'node:stream'
@@ -15,7 +18,7 @@ import { config as loadDotenv } from 'dotenv'
 import Fastify from 'fastify'
 import { z } from 'zod'
 import { parseEnv } from './env.js'
-import { BambuFtpsClient, isFtpNotFoundError, isValidTimelapseFilename } from './ftps.js'
+import { BambuFtpsClient, isFtpNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 import { MockBambuBridge, MockStorageClient } from './mock.js'
 import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
 import { PrinterStorageClient } from './storage.js'
@@ -47,6 +50,7 @@ export interface FtpsLike {
   listPrintFiles: (directory?: string | readonly string[]) => Promise<PrinterFile[]>
   listTimelapses: (directory?: string) => Promise<PrinterFile[]>
   streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
+  uploadPrintFile?: (options: UploadPrintFileOptions) => Promise<PrinterFile>
 }
 
 export type StorageLike = FtpsLike
@@ -65,6 +69,7 @@ export type ServerOptions = ServerStorageOptions & {
   mock?: boolean
   wsHeartbeatMs?: number
   cameraTimeoutMs?: number
+  maxUploadBytes?: number
 }
 
 export interface ShutdownTarget {
@@ -79,6 +84,60 @@ export interface ShutdownOptions {
 
 const DEFAULT_WS_HEARTBEAT_MS = 30_000
 const DEFAULT_CAMERA_TIMEOUT_MS = 10_000
+const DEFAULT_MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+
+class UploadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Uploaded file exceeds maximum allowed size (${maxBytes} bytes)`)
+    this.name = 'UploadTooLargeError'
+  }
+}
+
+async function saveUploadStreamToTempFile(
+  stream: Readable,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ tempDir: string, filePath: string, size: number, md5: string }> {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'bambu-sprout-upload-'))
+  const filePath = path.join(tempDir, 'upload.bin')
+  const hash = createHash('md5')
+  let totalBytes = 0
+  let handle: Awaited<ReturnType<typeof open>> | null = null
+
+  try {
+    handle = await open(filePath, 'w')
+    for await (const rawChunk of stream) {
+      if (signal.aborted) {
+        throw signal.reason instanceof Error
+          ? signal.reason
+          : new Error('Upload aborted')
+      }
+      const chunk = Buffer.isBuffer(rawChunk)
+        ? rawChunk
+        : Buffer.from(rawChunk)
+      totalBytes += chunk.length
+      if (totalBytes > maxBytes)
+        throw new UploadTooLargeError(maxBytes)
+      hash.update(chunk)
+      await handle.write(chunk)
+    }
+
+    await handle.close()
+    handle = null
+    return {
+      tempDir,
+      filePath,
+      size: totalBytes,
+      md5: hash.digest('hex'),
+    }
+  }
+  catch (err) {
+    if (handle)
+      await handle.close().catch(() => undefined)
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+    throw err
+  }
+}
 
 export function registerShutdownHandlers(
   app: Pick<FastifyInstance, 'close'>,
@@ -201,6 +260,11 @@ const timelapseQuerySchema = z.object({
   storage: storageSourceSchema.optional(),
 })
 
+const uploadFileQuerySchema = z.object({
+  filename: z.string().min(1).max(200),
+  storage: storageSourceSchema.default('usb'),
+})
+
 const temperatureBodySchema = z.discriminatedUnion('target', [
   z.object({
     target: z.literal('nozzle'),
@@ -264,6 +328,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     && options.cameraTimeoutMs > 0
     ? options.cameraTimeoutMs
     : DEFAULT_CAMERA_TIMEOUT_MS
+  const maxUploadBytes = options.maxUploadBytes !== undefined
+    && Number.isFinite(options.maxUploadBytes)
+    && options.maxUploadBytes > 0
+    ? Math.floor(options.maxUploadBytes)
+    : DEFAULT_MAX_UPLOAD_BYTES
   const sockets = new Set<WebSocket>()
   const socketAlive = new Map<WebSocket, boolean>()
   const activeStreamTeardowns = new Set<() => void>()
@@ -503,6 +572,106 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       app.log.warn({ err }, 'Failed to read files from printer storage')
       return reply.code(502).send({ error: 'Failed to read files from printer storage' })
     }
+  })
+
+  await app.register(async (uploadScope) => {
+    uploadScope.addContentTypeParser('application/octet-stream', (_request, payload, done) => {
+      done(null, payload)
+    })
+
+    uploadScope.post('/api/printer/files', async (request, reply) => {
+      if (!storageClient.uploadPrintFile)
+        return reply.code(501).send({ error: 'Print file upload is not supported by storage backend' })
+
+      const parsedQuery = uploadFileQuerySchema.safeParse(request.query)
+      if (!parsedQuery.success || !isValidPrintFilename(parsedQuery.data.filename)) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(400).send({ error: 'Invalid print filename or storage target' })
+      }
+
+      if (!(request.body instanceof Readable))
+        return reply.code(415).send({ error: 'Content-Type must be application/octet-stream' })
+
+      const payloadStream = request.body
+      const { filename, storage } = parsedQuery.data
+      const controller = new AbortController()
+      let clientDisconnected = false
+
+      const cleanup = (): void => {
+        reply.raw.off('close', onClientClose)
+        activeStreamTeardowns.delete(abortUpload)
+      }
+
+      function abortUpload(): void {
+        if (clientDisconnected)
+          return
+        clientDisconnected = true
+        cleanup()
+        controller.abort(new Error('Client disconnected'))
+        if (!payloadStream.destroyed)
+          payloadStream.destroy()
+        if (!reply.raw.writableEnded && !reply.raw.destroyed)
+          reply.raw.destroy()
+      }
+
+      function onClientClose(): void {
+        if (reply.raw.writableEnded || clientDisconnected)
+          return
+        abortUpload()
+      }
+
+      activeStreamTeardowns.add(abortUpload)
+      reply.raw.on('close', onClientClose)
+
+      let tempDir: string | null = null
+      try {
+        const saved = await saveUploadStreamToTempFile(payloadStream, maxUploadBytes, controller.signal)
+        tempDir = saved.tempDir
+
+        if (clientDisconnected) {
+          reply.hijack()
+          return
+        }
+
+        if (saved.size === 0)
+          return reply.code(400).send({ error: 'Uploaded file is empty' })
+
+        const file = await storageClient.uploadPrintFile({
+          filename,
+          storage,
+          size: saved.size,
+          md5: saved.md5,
+          signal: controller.signal,
+          openStream: () => createReadStream(saved.filePath),
+        })
+
+        if (clientDisconnected) {
+          reply.hijack()
+          return
+        }
+
+        return reply.code(201).send({ ok: true, file })
+      }
+      catch (err) {
+        if (clientDisconnected) {
+          reply.hijack()
+          return
+        }
+        if (err instanceof UploadTooLargeError)
+          return reply.code(413).send({ error: err.message })
+        app.log.warn({ err, filename, storage }, 'Failed to upload print file to printer storage')
+        const message = err instanceof Error && err.message === 'Internal storage is unavailable'
+          ? err.message
+          : 'Failed to upload file to printer storage'
+        return reply.code(502).send({ error: message })
+      }
+      finally {
+        cleanup()
+        if (tempDir)
+          await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })
   })
 
   app.get('/api/timelapses/:name', async (request, reply) => {

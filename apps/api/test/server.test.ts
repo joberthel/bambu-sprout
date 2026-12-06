@@ -1,6 +1,8 @@
+import type { UploadPrintFileOptions } from '../src/ftps.js'
 import type { GcodeState } from '../src/mqtt.js'
 import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
@@ -54,6 +56,25 @@ function createFakeFtps(): FtpsLike {
     streamTimelapse: vi.fn().mockImplementation(async () => Readable.from([
       Buffer.from('mp4-stream-data'),
     ])),
+    uploadPrintFile: vi.fn().mockImplementation(async (options: UploadPrintFileOptions) => {
+      const stream = options.openStream()
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) {
+        chunks.push(Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk))
+      }
+      const buf = Buffer.concat(chunks)
+      return {
+        name: options.filename,
+        path: options.storage === 'internal'
+          ? `/userdata/model/history/${options.filename}`
+          : `/${options.filename}`,
+        size: buf.length,
+        modifiedAt: '2026-04-05T12:00:00.000Z',
+        storage: options.storage ?? 'usb',
+      }
+    }),
   }
 }
 
@@ -1779,5 +1800,155 @@ describe('camera websocket proxy', () => {
       await app.close()
       await upstream.close()
     }
+  })
+})
+
+describe('pOST /api/printer/files', () => {
+  it('streams sliced print files to printer storage with MD5 verification and enforces guards', async () => {
+    const bridge = createFakeBridge()
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      maxUploadBytes: 64,
+    })
+
+    const payload = Buffer.from('PK\x03\x04-sliced-3mf-payload')
+    const expectedMd5 = createHash('md5').update(payload).digest('hex')
+
+    const usbRes = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=Benchy.gcode.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload,
+    })
+    expect(usbRes.statusCode).toBe(201)
+    expect(usbRes.json()).toEqual({
+      ok: true,
+      file: {
+        name: 'Benchy.gcode.3mf',
+        path: '/Benchy.gcode.3mf',
+        size: payload.length,
+        modifiedAt: '2026-04-05T12:00:00.000Z',
+        storage: 'usb',
+      },
+    })
+    expect(ftps.uploadPrintFile).toHaveBeenCalledWith(expect.objectContaining({
+      filename: 'Benchy.gcode.3mf',
+      storage: 'usb',
+      size: payload.length,
+      md5: expectedMd5,
+    }))
+
+    const internalRes = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=Part.3mf&storage=internal',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload,
+    })
+    expect(internalRes.statusCode).toBe(201)
+    expect(internalRes.json().file.storage).toBe('internal')
+
+    // Invalid filename / traversal / empty / oversize / wrong content-type
+    const badName = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=../evil.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload,
+    })
+    expect(badName.statusCode).toBe(400)
+
+    const badExt = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=notes.txt&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload,
+    })
+    expect(badExt.statusCode).toBe(400)
+
+    const emptyRes = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=empty.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: Buffer.alloc(0),
+    })
+    expect(emptyRes.statusCode).toBe(400)
+
+    const tooLarge = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=large.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: Buffer.alloc(128, 0x41),
+    })
+    expect(tooLarge.statusCode).toBe(413)
+
+    const wrongType = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=wrong.3mf&storage=usb',
+      headers: { 'content-type': 'application/json' },
+      payload: { hello: 'world' },
+    })
+    expect(wrongType.statusCode).toBe(415)
+
+    // Backend storage error -> 502
+    vi.mocked(ftps.uploadPrintFile!).mockRejectedValueOnce(new Error('Internal storage is unavailable'))
+    const unavailableRes = await app.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=part.3mf&storage=internal',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload,
+    })
+    expect(unavailableRes.statusCode).toBe(502)
+    expect(unavailableRes.json()).toEqual({ error: 'Internal storage is unavailable' })
+
+    await app.close()
+  })
+
+  it('rejects uploads with 403 in read-only mode, 503 when disconnected, and 501 when unsupported', async () => {
+    const readOnlyApp = await buildServer({
+      bridge: createFakeBridge(true),
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      readOnly: true,
+    })
+    const roRes = await readOnlyApp.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=test.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: Buffer.from('abc'),
+    })
+    expect(roRes.statusCode).toBe(403)
+    await readOnlyApp.close()
+
+    const disconnectedApp = await buildServer({
+      bridge: createFakeBridge(false),
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+    const offlineRes = await disconnectedApp.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=test.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: Buffer.from('abc'),
+    })
+    expect(offlineRes.statusCode).toBe(503)
+    await disconnectedApp.close()
+
+    const noUploadFtps = createFakeFtps()
+    delete noUploadFtps.uploadPrintFile
+    const unsupportedApp = await buildServer({
+      bridge: createFakeBridge(true),
+      ftps: noUploadFtps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+    const unsupportedRes = await unsupportedApp.inject({
+      method: 'POST',
+      url: '/api/printer/files?filename=test.3mf&storage=usb',
+      headers: { 'content-type': 'application/octet-stream' },
+      payload: Buffer.from('abc'),
+    })
+    expect(unsupportedRes.statusCode).toBe(501)
+    await unsupportedApp.close()
   })
 })

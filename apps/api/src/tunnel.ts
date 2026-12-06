@@ -1,9 +1,9 @@
 import type { Duplex, Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import { Buffer } from 'node:buffer'
 import { PassThrough } from 'node:stream'
 import tls from 'node:tls'
-import { FtpsNotFoundError, isValidTimelapseFilename } from './ftps.js'
+import { FtpsNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 
 export interface TunnelConfig {
   ip: string
@@ -41,6 +41,7 @@ export const MTYPE_CTRL_JSON = 12289
 
 export const CMD_LIST_INFO = 1
 export const CMD_FILE_DOWNLOAD = 4
+export const CMD_FILE_UPLOAD = 5
 export const CMD_REQUEST_MEDIA_ABILITY = 7
 
 export const RESULT_OK = 0
@@ -51,10 +52,14 @@ export const RESULT_STORAGE_UNAVAILABLE = 17
 
 const DEFAULT_TUNNEL_TIMEOUT_MS = 15_000
 const DEFAULT_STREAM_STALL_TIMEOUT_MS = 15_000
+const DEFAULT_UPLOAD_CHUNK_BYTES = 255 * 1024
+const MIN_UPLOAD_CHUNK_BYTES = 1024
+const MAX_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
 const FRAME_HEADER_BYTES = 16
 const MAX_FRAME_PAYLOAD_BYTES = 16 * 1024 * 1024
 const MAX_LIST_INFO_FRAMES = 1000
 const PRINT_FILE_PATTERN = /\.(?:3mf|gcode)$/i
+const MD5_HEX_PATTERN = /^[a-f0-9]{32}$/i
 const CLIENT_VERSION = '02.03.00.00'
 
 interface TunnelFrame {
@@ -199,6 +204,17 @@ function parseStringArray(raw: unknown): string[] {
   return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 }
 
+function parseFiniteInt(raw: unknown): number | undefined {
+  const numeric = typeof raw === 'number'
+    ? raw
+    : typeof raw === 'string' && raw.trim().length > 0
+      ? Number(raw)
+      : Number.NaN
+  if (!Number.isSafeInteger(numeric))
+    return undefined
+  return numeric
+}
+
 function parseListInfoEntries(reply: Record<string, unknown>): Array<{
   name: string
   path: string
@@ -328,6 +344,65 @@ class TunnelSession {
     this.frameSeq += 1
     const frame = encodeTunnelFrame(magic, seq, payload)
     this.socket.write(frame)
+  }
+
+  async sendFrameWithBackpressure(magic: number, payload: Buffer, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted)
+      throw createAbortError(signal)
+    if (this.closed || this.terminalError)
+      throw this.terminalError ?? new Error('Tunnel session is closed')
+
+    const seq = this.frameSeq
+    this.frameSeq += 1
+    const frame = encodeTunnelFrame(magic, seq, payload)
+    const ok = this.socket.write(frame)
+    if (ok)
+      return
+
+    await new Promise<void>((resolve, reject) => {
+      const socket = this.socket
+      let settled = false
+      const onDrain = (): void => {
+        if (settled)
+          return
+        settled = true
+        cleanup()
+        resolve()
+      }
+      const onClose = (): void => {
+        if (settled)
+          return
+        settled = true
+        cleanup()
+        reject(this.terminalError ?? new Error('Tunnel connection closed during write'))
+      }
+      const onError = (err: Error): void => {
+        if (settled)
+          return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+      const onAbort = (): void => {
+        if (settled)
+          return
+        settled = true
+        cleanup()
+        reject(createAbortError(signal))
+      }
+
+      function cleanup(): void {
+        socket.off('drain', onDrain)
+        socket.off('close', onClose)
+        socket.off('error', onError)
+        signal?.removeEventListener('abort', onAbort)
+      }
+
+      socket.once('drain', onDrain)
+      socket.once('close', onClose)
+      socket.once('error', onError)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
   }
 
   sendCtrlJson(body: Record<string, unknown>): void {
@@ -644,6 +719,242 @@ export class BambuTunnelClient {
     }
 
     throw new Error(`Tunnel ${operationName} exceeded maximum frame limit`)
+  }
+
+  async uploadPrintFile(options: UploadPrintFileOptions): Promise<PrinterFile> {
+    if (!isValidPrintFilename(options.filename))
+      throw new Error('Invalid print filename')
+    if (!Number.isSafeInteger(options.size) || options.size <= 0)
+      throw new Error('Print file size must be greater than zero')
+    if (!MD5_HEX_PATTERN.test(options.md5))
+      throw new Error('Invalid file MD5 checksum')
+
+    const normalizedMd5 = options.md5.toLowerCase()
+    const { signal } = options
+    if (signal?.aborted)
+      throw createAbortError(signal)
+
+    return new Promise<PrinterFile>((resolveUpload, rejectUpload) => {
+      let settled = false
+      const settleResolve = (file: PrinterFile): void => {
+        if (settled)
+          return
+        settled = true
+        resolveUpload(file)
+      }
+      const settleReject = (err: unknown): void => {
+        if (settled)
+          return
+        settled = true
+        rejectUpload(err)
+      }
+
+      const onPreStartAbort = (): void => {
+        settleReject(createAbortError(signal))
+      }
+      signal?.addEventListener('abort', onPreStartAbort, { once: true })
+
+      void this.enqueue(async () => {
+        signal?.removeEventListener('abort', onPreStartAbort)
+        if (signal?.aborted) {
+          settleReject(createAbortError(signal))
+          return
+        }
+
+        let session: TunnelSession | null = null
+        let stream: Readable | null = null
+        const swallowStreamError = (): void => {}
+
+        const onSignalAbort = (): void => {
+          session?.close()
+          if (stream && !stream.destroyed)
+            stream.destroy()
+          settleReject(createAbortError(signal))
+        }
+        signal?.addEventListener('abort', onSignalAbort, { once: true })
+
+        try {
+          session = await this.openSession(signal)
+          if (signal?.aborted) {
+            settleReject(createAbortError(signal))
+            return
+          }
+
+          const sequence = session.nextCmdSeq()
+          session.sendCtrlJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_FILE_UPLOAD,
+            sequence,
+            req: {
+              type: 'model',
+              storage: 'emmc',
+              path: options.filename,
+              total: options.size,
+            },
+          })
+
+          const { json: initJson } = await session.readMatchingCtrlFrame(
+            CMD_FILE_UPLOAD,
+            sequence,
+            this.config.timeoutMs,
+            signal,
+          )
+          if (initJson.result === RESULT_STORAGE_UNAVAILABLE)
+            throw new Error('Internal storage is unavailable')
+          if (initJson.result !== RESULT_CONTINUE && initJson.result !== RESULT_OK)
+            throw new Error(`Tunnel file upload init failed (result=${String(initJson.result)})`)
+
+          const initReply = isRecord(initJson.reply)
+            ? initJson.reply
+            : {}
+          const rawChunkSize = parseFiniteInt(initReply.chunk_size)
+          const chunkSizeBytes = rawChunkSize !== undefined && rawChunkSize > 0
+            ? Math.min(
+                MAX_UPLOAD_CHUNK_BYTES,
+                Math.max(MIN_UPLOAD_CHUNK_BYTES, rawChunkSize <= 1024
+                  ? rawChunkSize * 1024
+                  : rawChunkSize),
+              )
+            : DEFAULT_UPLOAD_CHUNK_BYTES
+
+          const startOffset = parseFiniteInt(initReply.offset) ?? 0
+          if (startOffset < 0 || startOffset > options.size)
+            throw new Error(`Invalid tunnel upload offset (${startOffset})`)
+
+          let finalReply: Record<string, unknown> = initReply
+
+          if (!(initJson.result === RESULT_OK && startOffset === options.size)) {
+            stream = options.openStream()
+            stream.on('error', swallowStreamError)
+
+            let streamPosition = 0
+            let offset = startOffset
+            let fragId = 0
+            const pendingChunks: Buffer[] = []
+            let pendingBytes = 0
+
+            const sendChunk = async (chunkOffset: number, chunk: Buffer, isLast: boolean): Promise<void> => {
+              const req: Record<string, unknown> = {
+                frag_id: fragId,
+                offset: chunkOffset,
+                size: chunk.length,
+              }
+              if (isLast)
+                req.file_md5 = normalizedMd5
+
+              const header = Buffer.from(JSON.stringify({
+                mtype: MTYPE_CTRL_JSON,
+                cmdtype: CMD_FILE_UPLOAD,
+                sequence,
+                req,
+              }), 'utf8')
+              const payload = Buffer.concat([
+                header,
+                Buffer.from('\n\n', 'ascii'),
+                chunk,
+              ])
+              await session!.sendFrameWithBackpressure(MAGIC_CTRL_REQ, payload, signal)
+              fragId += 1
+            }
+
+            for await (const rawPiece of stream) {
+              if (signal?.aborted)
+                throw createAbortError(signal)
+              let piece = Buffer.isBuffer(rawPiece)
+                ? rawPiece
+                : Buffer.from(rawPiece)
+
+              if (streamPosition + piece.length <= startOffset) {
+                streamPosition += piece.length
+                continue
+              }
+              if (streamPosition < startOffset) {
+                const skip = startOffset - streamPosition
+                piece = piece.subarray(skip)
+                streamPosition += skip
+              }
+              streamPosition += piece.length
+              pendingChunks.push(piece)
+              pendingBytes += piece.length
+
+              while (pendingBytes >= chunkSizeBytes) {
+                const combined = pendingChunks.length === 1
+                  ? pendingChunks[0]!
+                  : Buffer.concat(pendingChunks, pendingBytes)
+                const chunk = combined.subarray(0, chunkSizeBytes)
+                const remainder = combined.subarray(chunkSizeBytes)
+                pendingChunks.length = 0
+                if (remainder.length > 0)
+                  pendingChunks.push(remainder)
+                pendingBytes = remainder.length
+
+                const isLast = offset + chunk.length >= options.size
+                await sendChunk(offset, chunk, isLast)
+                offset += chunk.length
+              }
+            }
+
+            if (signal?.aborted)
+              throw createAbortError(signal)
+
+            if (pendingBytes > 0) {
+              const chunk = pendingChunks.length === 1
+                ? pendingChunks[0]!
+                : Buffer.concat(pendingChunks, pendingBytes)
+              const isLast = offset + chunk.length >= options.size
+              await sendChunk(offset, chunk, isLast)
+              offset += chunk.length
+            }
+
+            if (offset !== options.size)
+              throw new Error(`Upload stream size mismatch (expected ${options.size} bytes, got ${offset})`)
+
+            while (true) {
+              const { json: doneJson } = await session.readMatchingCtrlFrame(
+                CMD_FILE_UPLOAD,
+                sequence,
+                this.config.timeoutMs,
+                signal,
+              )
+              if (doneJson.result === RESULT_CONTINUE)
+                continue
+              if (doneJson.result !== RESULT_OK)
+                throw new Error(`Tunnel file upload failed (result=${String(doneJson.result)})`)
+              if (isRecord(doneJson.reply))
+                finalReply = doneJson.reply
+              break
+            }
+          }
+
+          const resolvedPath = typeof finalReply.path === 'string' && finalReply.path.trim().length > 0
+            ? finalReply.path.trim()
+            : options.filename
+
+          settleResolve({
+            name: options.filename,
+            path: resolvedPath,
+            size: options.size,
+            modifiedAt: new Date().toISOString(),
+            storage: 'internal',
+          })
+        }
+        catch (err) {
+          if (signal?.aborted)
+            settleReject(createAbortError(signal))
+          else
+            settleReject(err)
+        }
+        finally {
+          signal?.removeEventListener('abort', onSignalAbort)
+          if (stream) {
+            stream.off('error', swallowStreamError)
+            if (!stream.destroyed)
+              stream.destroy()
+          }
+          session?.close()
+        }
+      })
+    })
   }
 
   async streamTimelapse(

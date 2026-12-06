@@ -1,12 +1,13 @@
 import type { Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { FtpsLike } from './server.js'
-import { FtpsNotFoundError, isFtpNotFoundError, isValidTimelapseFilename } from './ftps.js'
+import { FtpsNotFoundError, isFtpNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 
 export interface StorageSourceClient {
   listPrintFiles: () => Promise<PrinterFile[]>
   listTimelapses: () => Promise<PrinterFile[]>
   streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
+  uploadPrintFile: (options: UploadPrintFileOptions) => Promise<PrinterFile>
 }
 
 export interface PrinterStorageClientOptions {
@@ -86,6 +87,21 @@ export class PrinterStorageClient implements FtpsLike {
       : []
 
     return mergeFiles(internalFiles, usbFiles)
+  }
+
+  async uploadPrintFile(options: UploadPrintFileOptions): Promise<PrinterFile> {
+    if (!isValidPrintFilename(options.filename))
+      throw new Error('Invalid print filename')
+    if (!Number.isSafeInteger(options.size) || options.size <= 0)
+      throw new Error('Print file size must be greater than zero')
+
+    if (options.signal?.aborted)
+      throw createAbortError(options.signal)
+
+    if (options.storage === 'internal')
+      return this.internal.uploadPrintFile(options)
+
+    return this.usb.uploadPrintFile(options)
   }
 
   async streamTimelapse(filename: string, options: StreamTimelapseOptions = {}): Promise<Readable> {

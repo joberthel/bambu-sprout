@@ -1,4 +1,4 @@
-import type { PrinterFile } from '../src/ftps.js'
+import type { PrinterFile, UploadPrintFileOptions } from '../src/ftps.js'
 import type { StorageSourceClient } from '../src/storage.js'
 import { Buffer } from 'node:buffer'
 import { Readable } from 'node:stream'
@@ -11,6 +11,13 @@ function createMockSource(overrides?: Partial<StorageSourceClient>): StorageSour
     listPrintFiles: vi.fn().mockResolvedValue([]),
     listTimelapses: vi.fn().mockResolvedValue([]),
     streamTimelapse: vi.fn().mockRejectedValue(new FtpsNotFoundError('missing.mp4')),
+    uploadPrintFile: vi.fn(async (options: UploadPrintFileOptions) => ({
+      name: options.filename,
+      path: `/${options.filename}`,
+      size: options.size,
+      modifiedAt: '2026-04-01T00:00:00.000Z',
+      storage: options.storage ?? 'usb',
+    })),
     ...overrides,
   }
 }
@@ -188,5 +195,38 @@ describe('printerStorageClient', () => {
     const usbCallsBeforeAbort = vi.mocked(usb.streamTimelapse).mock.calls.length
     await expect(storage.streamTimelapse('usb.mp4', { signal: midAbort.signal })).rejects.toThrow('Client gone')
     expect(vi.mocked(usb.streamTimelapse).mock.calls.length).toBe(usbCallsBeforeAbort)
+  })
+
+  it('routes uploadPrintFile strictly to internal or usb storage and validates inputs before dispatching', async () => {
+    const internal = createMockSource()
+    const usb = createMockSource()
+    const storage = new PrinterStorageClient({ internal, usb })
+
+    const makeOptions = (overrides?: Partial<UploadPrintFileOptions>): UploadPrintFileOptions => ({
+      filename: 'Plate.3mf',
+      size: 128,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => Readable.from([
+        Buffer.alloc(128),
+      ]),
+      ...overrides,
+    })
+
+    await expect(storage.uploadPrintFile(makeOptions({ filename: '../bad.3mf' }))).rejects.toThrow('Invalid print filename')
+    await expect(storage.uploadPrintFile(makeOptions({ size: 0 }))).rejects.toThrow('greater than zero')
+
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('Aborted upload'))
+    await expect(storage.uploadPrintFile(makeOptions({ signal: preAborted.signal }))).rejects.toThrow('Aborted upload')
+    expect(internal.uploadPrintFile).not.toHaveBeenCalled()
+    expect(usb.uploadPrintFile).not.toHaveBeenCalled()
+
+    await storage.uploadPrintFile(makeOptions({ storage: 'internal' }))
+    expect(internal.uploadPrintFile).toHaveBeenCalledOnce()
+    expect(usb.uploadPrintFile).not.toHaveBeenCalled()
+
+    await storage.uploadPrintFile(makeOptions({ storage: 'usb' }))
+    await storage.uploadPrintFile(makeOptions())
+    expect(usb.uploadPrintFile).toHaveBeenCalledTimes(2)
   })
 })

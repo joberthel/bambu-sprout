@@ -1,12 +1,14 @@
 import type { TunnelConnectOptions, TunnelSocketLike } from '../src/tunnel.js'
 import { Buffer } from 'node:buffer'
-import { Duplex } from 'node:stream'
+import { createHash } from 'node:crypto'
+import { Duplex, Readable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { FtpsNotFoundError } from '../src/ftps.js'
 import {
   BambuTunnelClient,
   buildLoginPayload,
   CMD_FILE_DOWNLOAD,
+  CMD_FILE_UPLOAD,
   CMD_LIST_INFO,
   CMD_REQUEST_MEDIA_ABILITY,
   encodeTunnelFrame,
@@ -89,7 +91,7 @@ class FakeTunnelSocket extends Duplex {
 }
 
 function createHandshakeResponder(
-  onRpc: (json: Record<string, unknown>, socket: FakeTunnelSocket) => void,
+  onRpc: (json: Record<string, unknown>, socket: FakeTunnelSocket, binary: Buffer) => void,
 ): (frame: DecodedClientFrame, socket: FakeTunnelSocket) => void {
   return (frame, socket) => {
     if (frame.magic === MAGIC_LOGIN_REQ) {
@@ -97,7 +99,7 @@ function createHandshakeResponder(
       return
     }
     if (frame.magic === MAGIC_CTRL_REQ) {
-      const { json } = splitTunnelBody(frame.body)
+      const { json, binary } = splitTunnelBody(frame.body)
       if (!json)
         return
       if (json.mtype === MTYPE_CTRL_SETUP) {
@@ -109,7 +111,7 @@ function createHandshakeResponder(
         }, undefined, frame.seq)
         return
       }
-      onRpc(json, socket)
+      onRpc(json, socket, binary)
     }
   }
 }
@@ -970,5 +972,200 @@ describe('bambuTunnelClient', () => {
     finally {
       process.off('uncaughtException', uncaughtSpy)
     }
+  })
+
+  it('uploads print files in chunks over CMD_FILE_UPLOAD with MD5 verification, resume offset, and error handling', async () => {
+    const fileBytes = Buffer.alloc(2500, 0x41)
+    fileBytes.write('END-MARKER', 2490, 'ascii')
+    const fileMd5 = createHash('md5').update(fileBytes).digest('hex')
+
+    const seenInits: Array<Record<string, unknown>> = []
+    const seenFragments: Array<{ req: Record<string, unknown>, binary: Buffer }> = []
+
+    const tunnel = new BambuTunnelClient(
+      { ip: '192.168.1.50', accessCode: '12345678', timeoutMs: 2000 },
+      async () => new FakeTunnelSocket(createHandshakeResponder((json, socket, binary) => {
+        if (json.cmdtype !== CMD_FILE_UPLOAD)
+          return
+        const seq = Number(json.sequence)
+        const req = json.req as Record<string, unknown>
+
+        if (typeof req.total === 'number') {
+          seenInits.push(req)
+          if (req.path === 'unavailable.3mf') {
+            socket.sendServerJson({
+              mtype: MTYPE_CTRL_JSON,
+              cmdtype: CMD_FILE_UPLOAD,
+              sequence: seq,
+              result: RESULT_STORAGE_UNAVAILABLE,
+              reply: {},
+            })
+            return
+          }
+          if (req.path === 'init_err.3mf') {
+            socket.sendServerJson({
+              mtype: MTYPE_CTRL_JSON,
+              cmdtype: CMD_FILE_UPLOAD,
+              sequence: seq,
+              result: 2,
+              reply: {},
+            })
+            return
+          }
+
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_FILE_UPLOAD,
+            sequence: seq,
+            result: RESULT_CONTINUE,
+            reply: {
+              chunk_size: req.path === 'kib_chunk.3mf'
+                ? 1
+                : 1025,
+              offset: req.path === 'resumed.3mf'
+                ? 1025
+                : 0,
+            },
+          })
+          return
+        }
+
+        // Data chunk
+        seenFragments.push({
+          req,
+          binary: Buffer.from(binary),
+        })
+        const offset = Number(req.offset)
+        const size = Number(req.size)
+        const expectedTotal = seenInits.at(-1)?.path === 'fail_final.3mf'
+          ? 2500
+          : fileBytes.length
+        if (offset + size >= expectedTotal) {
+          if (seenInits.at(-1)?.path === 'fail_final.3mf') {
+            socket.sendServerJson({
+              mtype: MTYPE_CTRL_JSON,
+              cmdtype: CMD_FILE_UPLOAD,
+              sequence: seq,
+              result: RESULT_FILE_CHECK_ERR,
+              reply: {},
+            })
+            return
+          }
+          socket.sendServerJson({
+            mtype: MTYPE_CTRL_JSON,
+            cmdtype: CMD_FILE_UPLOAD,
+            sequence: seq,
+            result: RESULT_OK,
+            reply: seenInits.at(-1)?.path === 'Model_A.gcode.3mf'
+              ? { path: '/userdata/model/history/Model_A.gcode.3mf' }
+              : {},
+          })
+        }
+      })),
+    )
+
+    // Note: chunk_size: 1025 (>1024 -> 1025 bytes) splits 2500 bytes into 1025 + 1025 + 450
+    const uploaded = await tunnel.uploadPrintFile({
+      filename: 'Model_A.gcode.3mf',
+      size: fileBytes.length,
+      md5: fileMd5.toUpperCase(),
+      openStream: () => Readable.from([
+        fileBytes.subarray(0, 700),
+        fileBytes.subarray(700, 1800),
+        fileBytes.subarray(1800),
+      ]),
+    })
+
+    expect(uploaded).toMatchObject({
+      name: 'Model_A.gcode.3mf',
+      path: '/userdata/model/history/Model_A.gcode.3mf',
+      size: fileBytes.length,
+      storage: 'internal',
+    })
+    expect(seenInits[0]).toEqual({
+      type: 'model',
+      storage: 'emmc',
+      path: 'Model_A.gcode.3mf',
+      total: 2500,
+    })
+    expect(seenFragments).toHaveLength(3)
+    expect(seenFragments[0]?.req).toEqual({ frag_id: 0, offset: 0, size: 1025 })
+    expect(seenFragments[1]?.req).toEqual({ frag_id: 1, offset: 1025, size: 1025 })
+    expect(seenFragments[2]?.req).toEqual({
+      frag_id: 2,
+      offset: 2050,
+      size: 450,
+      file_md5: fileMd5,
+    })
+    expect(Buffer.concat(seenFragments.map(f => f.binary))).toEqual(fileBytes)
+
+    // Resume offset + default path fallback when reply.path is omitted
+    seenFragments.length = 0
+    const resumed = await tunnel.uploadPrintFile({
+      filename: 'resumed.3mf',
+      size: fileBytes.length,
+      md5: fileMd5,
+      openStream: () => Readable.from([fileBytes]),
+    })
+    expect(resumed.path).toBe('resumed.3mf')
+    expect(seenFragments.map(f => f.req.offset)).toEqual([1025, 2050])
+
+    // Error paths
+    await expect(tunnel.uploadPrintFile({
+      filename: 'unavailable.3mf',
+      size: fileBytes.length,
+      md5: fileMd5,
+      openStream: () => Readable.from([fileBytes]),
+    })).rejects.toThrow('Internal storage is unavailable')
+
+    await expect(tunnel.uploadPrintFile({
+      filename: 'init_err.3mf',
+      size: fileBytes.length,
+      md5: fileMd5,
+      openStream: () => Readable.from([fileBytes]),
+    })).rejects.toThrow('result=2')
+
+    await expect(tunnel.uploadPrintFile({
+      filename: 'fail_final.3mf',
+      size: fileBytes.length,
+      md5: fileMd5,
+      openStream: () => Readable.from([fileBytes]),
+    })).rejects.toThrow('result=15')
+
+    // Validation & pre-abort
+    await expect(tunnel.uploadPrintFile({
+      filename: '../bad.3mf',
+      size: 10,
+      md5: fileMd5,
+      openStream: () => Readable.from([
+        Buffer.alloc(10),
+      ]),
+    })).rejects.toThrow('Invalid print filename')
+    await expect(tunnel.uploadPrintFile({
+      filename: 'ok.3mf',
+      size: 0,
+      md5: fileMd5,
+      openStream: () => Readable.from([]),
+    })).rejects.toThrow('greater than zero')
+    await expect(tunnel.uploadPrintFile({
+      filename: 'ok.3mf',
+      size: 10,
+      md5: 'not-md5',
+      openStream: () => Readable.from([
+        Buffer.alloc(10),
+      ]),
+    })).rejects.toThrow('Invalid file MD5')
+
+    const aborted = new AbortController()
+    aborted.abort(new Error('Cancelled'))
+    await expect(tunnel.uploadPrintFile({
+      filename: 'ok.3mf',
+      size: 10,
+      md5: fileMd5,
+      signal: aborted.signal,
+      openStream: () => Readable.from([
+        Buffer.alloc(10),
+      ]),
+    })).rejects.toThrow('Cancelled')
   })
 })

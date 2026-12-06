@@ -1,12 +1,12 @@
 import type { Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions } from './ftps.js'
+import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
 import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, StorageSource, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import { Readable as NodeReadable } from 'node:stream'
-import { FtpsNotFoundError, isValidTimelapseFilename } from './ftps.js'
+import { FtpsNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 import { resolveHmsEntries } from './hms.js'
 import { normalizePrintFilePath } from './mqtt.js'
 import { resolveStageLabel } from './stages.js'
@@ -556,25 +556,89 @@ function joinMockPath(directory: string, filename: string): string {
 }
 
 export class MockFtpsClient implements FtpsLike {
+  private readonly uploadedPrintFiles = new Map<string, PrinterFile>()
+
   async listPrintFiles(directory?: string | readonly string[]): Promise<PrinterFile[]> {
-    if (typeof directory === 'string') {
-      const normalized = normalizeDirectory(directory)
-      return SAMPLE_PRINT_FILES.map(({ defaultDir: _dir, ...file }) => ({
-        ...file,
-        path: joinMockPath(normalized, file.name),
-      }))
+    const baseFiles: PrinterFile[] = typeof directory === 'string'
+      ? SAMPLE_PRINT_FILES.map(({ defaultDir: _dir, ...file }) => ({
+          ...file,
+          path: joinMockPath(normalizeDirectory(directory), file.name),
+        }))
+      : (() => {
+          const allowedDirs = directory
+            ? new Set(directory.map(normalizeDirectory))
+            : null
+          return SAMPLE_PRINT_FILES
+            .filter(file => !allowedDirs || allowedDirs.has(file.defaultDir))
+            .map(({ defaultDir, ...file }) => ({
+              ...file,
+              path: joinMockPath(defaultDir, file.name),
+            }))
+        })()
+
+    const merged = new Map<string, PrinterFile>()
+    for (const file of baseFiles)
+      merged.set(`${file.storage}:${file.path}`, file)
+    for (const file of this.uploadedPrintFiles.values())
+      merged.set(`${file.storage}:${file.path}`, file)
+
+    return [
+      ...merged.values(),
+    ]
+  }
+
+  async uploadPrintFile(options: UploadPrintFileOptions): Promise<PrinterFile> {
+    if (!isValidPrintFilename(options.filename))
+      throw new Error('Invalid print filename')
+    if (!Number.isSafeInteger(options.size) || options.size <= 0)
+      throw new Error('Print file size must be greater than zero')
+
+    const { signal } = options
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason
+      if (reason instanceof Error)
+        throw reason
+      const err = new Error('Print file upload aborted')
+      err.name = 'AbortError'
+      throw err
     }
 
-    const allowedDirs = directory
-      ? new Set(directory.map(normalizeDirectory))
-      : null
+    const stream = options.openStream()
+    let byteCount = 0
+    try {
+      for await (const rawChunk of stream) {
+        if (signal?.aborted) {
+          const reason: unknown = signal.reason
+          if (reason instanceof Error)
+            throw reason
+          const err = new Error('Print file upload aborted')
+          err.name = 'AbortError'
+          throw err
+        }
+        const chunk = Buffer.isBuffer(rawChunk)
+          ? rawChunk
+          : Buffer.from(rawChunk)
+        byteCount += chunk.length
+      }
+    }
+    finally {
+      if (!stream.destroyed)
+        stream.destroy()
+    }
 
-    return SAMPLE_PRINT_FILES
-      .filter(file => !allowedDirs || allowedDirs.has(file.defaultDir))
-      .map(({ defaultDir, ...file }) => ({
-        ...file,
-        path: joinMockPath(defaultDir, file.name),
-      }))
+    const storage: StorageSource = options.storage ?? 'usb'
+    const remotePath = storage === 'internal'
+      ? `/userdata/model/history/${options.filename}`
+      : joinMockPath(options.directory ?? '/', options.filename)
+    const entry: PrinterFile = {
+      name: options.filename,
+      path: remotePath,
+      size: byteCount || options.size,
+      modifiedAt: new Date().toISOString(),
+      storage,
+    }
+    this.uploadedPrintFiles.set(`${entry.storage}:${entry.path}`, entry)
+    return entry
   }
 
   async listTimelapses(directory?: string): Promise<PrinterFile[]> {

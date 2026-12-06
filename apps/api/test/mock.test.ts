@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer'
+import { Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FtpsNotFoundError } from '../src/ftps.js'
 import { MockBambuBridge, MockFtpsClient, MockStorageClient } from '../src/mock.js'
@@ -511,5 +512,66 @@ describe('mockFtpsClient', () => {
     const abortableStream = await ftps.streamTimelapse(timelapses[0]!.name, { signal: midController.signal })
     midController.abort()
     expect(abortableStream.destroyed).toBe(true)
+
+    // Upload sliced print files to USB and Internal storage and list them
+    const usbUpload = await ftps.uploadPrintFile({
+      filename: 'Mock_Test.gcode.3mf',
+      size: 16,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      storage: 'usb',
+      openStream: () => Readable.from([
+        Buffer.alloc(16, 0x55),
+      ]),
+    })
+    expect(usbUpload).toMatchObject({
+      name: 'Mock_Test.gcode.3mf',
+      path: '/Mock_Test.gcode.3mf',
+      size: 16,
+      storage: 'usb',
+    })
+
+    const internalUpload = await ftps.uploadPrintFile({
+      filename: 'Internal_Test.3mf',
+      size: 32,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      storage: 'internal',
+      openStream: () => Readable.from([
+        Buffer.alloc(32, 0x66),
+      ]),
+    })
+    expect(internalUpload).toMatchObject({
+      name: 'Internal_Test.3mf',
+      path: '/userdata/model/history/Internal_Test.3mf',
+      size: 32,
+      storage: 'internal',
+    })
+
+    const updatedPrints = await ftps.listPrintFiles()
+    expect(updatedPrints.some(file => file.name === 'Mock_Test.gcode.3mf' && file.storage === 'usb')).toBe(true)
+    expect(updatedPrints.some(file => file.name === 'Internal_Test.3mf' && file.storage === 'internal')).toBe(true)
+
+    await expect(ftps.uploadPrintFile({
+      filename: '../bad.3mf',
+      size: 8,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => Readable.from([
+        Buffer.alloc(8),
+      ]),
+    })).rejects.toThrow('Invalid print filename')
+    await expect(ftps.uploadPrintFile({
+      filename: 'empty.3mf',
+      size: 0,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => Readable.from([]),
+    })).rejects.toThrow('greater than zero')
+    await expect(ftps.uploadPrintFile({
+      filename: 'aborted.3mf',
+      size: 8,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      signal: aborted.signal,
+      openStream: () => Readable.from([
+        Buffer.alloc(8),
+      ]),
+    })).rejects.toThrow('Cancelled')
   })
 })

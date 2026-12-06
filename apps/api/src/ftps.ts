@@ -3,7 +3,9 @@ import type { Readable, Writable } from 'node:stream'
 import type { StorageSource } from './mqtt.js'
 import { PassThrough } from 'node:stream'
 import { Client } from 'basic-ftp'
+import { isValidPrintFilename } from './mqtt.js'
 
+export { isValidPrintFilename }
 export type { StorageSource }
 
 export interface FtpsConfig {
@@ -25,6 +27,7 @@ export interface FtpClientLike {
   access: (options: AccessOptions) => Promise<unknown>
   list: (path?: string) => Promise<Pick<FileInfo, 'name' | 'size' | 'rawModifiedAt' | 'isFile'>[]>
   downloadTo: (destination: Writable, fromRemotePath: string) => Promise<unknown>
+  uploadFrom?: (source: Readable | string, toRemotePath: string) => Promise<unknown>
   close: () => void
 }
 
@@ -33,6 +36,16 @@ export interface StreamTimelapseOptions {
   storage?: StorageSource
   signal?: AbortSignal
   stallTimeoutMs?: number
+}
+
+export interface UploadPrintFileOptions {
+  filename: string
+  size: number
+  md5: string
+  storage?: StorageSource
+  directory?: string
+  signal?: AbortSignal
+  openStream: () => Readable
 }
 
 export class FtpsNotFoundError extends Error {
@@ -196,6 +209,111 @@ export class BambuFtpsClient {
           throw new FtpsNotFoundError(filename)
         throw err
       }
+    })
+  }
+
+  async uploadPrintFile(options: UploadPrintFileOptions): Promise<PrinterFile> {
+    if (!isValidPrintFilename(options.filename))
+      throw new Error('Invalid print filename')
+    if (!Number.isSafeInteger(options.size) || options.size <= 0)
+      throw new Error('Print file size must be greater than zero')
+
+    const { signal } = options
+    if (signal?.aborted)
+      throw createAbortError(signal)
+
+    const remotePath = joinRemotePath(options.directory ?? '/', options.filename)
+
+    return new Promise<PrinterFile>((resolveUpload, rejectUpload) => {
+      let settled = false
+      const settleResolve = (file: PrinterFile): void => {
+        if (settled)
+          return
+        settled = true
+        resolveUpload(file)
+      }
+      const settleReject = (err: unknown): void => {
+        if (settled)
+          return
+        settled = true
+        rejectUpload(err)
+      }
+
+      const onPreStartAbort = (): void => {
+        settleReject(createAbortError(signal))
+      }
+      signal?.addEventListener('abort', onPreStartAbort, { once: true })
+
+      void this.enqueue(async () => {
+        signal?.removeEventListener('abort', onPreStartAbort)
+        if (signal?.aborted) {
+          settleReject(createAbortError(signal))
+          return
+        }
+
+        const client = this.createClient()
+        if (!client.uploadFrom) {
+          settleReject(new Error('FTPS client does not support file uploads'))
+          return
+        }
+
+        let stream: Readable | null = null
+        let aborted = false
+        const swallowStreamError = (): void => {}
+
+        const onSignalAbort = (): void => {
+          if (aborted)
+            return
+          aborted = true
+          client.close()
+          if (stream && !stream.destroyed)
+            stream.destroy()
+          settleReject(createAbortError(signal))
+        }
+
+        signal?.addEventListener('abort', onSignalAbort, { once: true })
+
+        try {
+          await this.connectClient(client)
+          if (signal?.aborted) {
+            onSignalAbort()
+            return
+          }
+
+          stream = options.openStream()
+          stream.on('error', swallowStreamError)
+          await client.uploadFrom(stream, remotePath)
+
+          if (aborted || signal?.aborted) {
+            settleReject(createAbortError(signal))
+            return
+          }
+
+          settleResolve({
+            name: options.filename,
+            path: remotePath,
+            size: options.size,
+            modifiedAt: new Date().toISOString(),
+            storage: 'usb',
+          })
+        }
+        catch (err) {
+          if (aborted || signal?.aborted) {
+            settleReject(createAbortError(signal))
+            return
+          }
+          settleReject(err)
+        }
+        finally {
+          signal?.removeEventListener('abort', onSignalAbort)
+          if (stream) {
+            stream.off('error', swallowStreamError)
+            if (!stream.destroyed)
+              stream.destroy()
+          }
+          client.close()
+        }
+      })
     })
   }
 

@@ -1,13 +1,14 @@
-import type { Writable } from 'node:stream'
+import type { Readable, Writable } from 'node:stream'
 import type { FtpClientLike } from '../src/ftps.js'
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
-import { PassThrough } from 'node:stream'
+import { Readable as NodeReadable, PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import {
   BambuFtpsClient,
   FtpsNotFoundError,
   isFtpNotFoundError,
+  isValidPrintFilename,
   isValidTimelapseFilename,
 } from '../src/ftps.js'
 
@@ -586,5 +587,151 @@ describe('bambuFtpsClient', () => {
     const healthyStream = await ftps.streamTimelapse('healthy.mp4', { stallTimeoutMs: 80 })
     const result = await readStreamToBuffer(healthyStream)
     expect(result.toString('utf8')).toBe('part-1:part-2')
+  })
+
+  it('validates print filenames and uploads sliced files via FTPS with abort and error handling', async () => {
+    expect(isValidPrintFilename('Benchy.3mf')).toBe(true)
+    expect(isValidPrintFilename('Part_1 (PLA).gcode.3mf')).toBe(true)
+    expect(isValidPrintFilename('test.GCODE')).toBe(true)
+    for (const invalid of [
+      '',
+      ' ',
+      ' Benchy.3mf',
+      '.hidden.3mf',
+      '../evil.3mf',
+      'sub/file.3mf',
+      'a..b.3mf',
+      'bad#name.3mf',
+      'notes.txt',
+      'bad\x00.3mf',
+      `${'a'.repeat(197)}.3mf`,
+    ])
+      expect(isValidPrintFilename(invalid)).toBe(false)
+
+    const uploadedPayloads: Array<{ remotePath: string, data: Buffer }> = []
+    const closeSpy = vi.fn()
+    const ftps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn().mockResolvedValue(undefined),
+        uploadFrom: vi.fn(async (source: Readable | string, remotePath: string) => {
+          if (remotePath.endsWith('fail.3mf'))
+            throw new Error('FTPS disk full')
+          const buf = typeof source === 'string'
+            ? Buffer.from(source)
+            : await readStreamToBuffer(source)
+          uploadedPayloads.push({ remotePath, data: buf })
+        }),
+        close: closeSpy,
+      }),
+    )
+
+    const content = Buffer.from('PK-3mf-sliced-bytes')
+    const uploaded = await ftps.uploadPrintFile({
+      filename: 'Plate_1.gcode.3mf',
+      size: content.length,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([content]),
+    })
+    expect(uploaded).toMatchObject({
+      name: 'Plate_1.gcode.3mf',
+      path: '/Plate_1.gcode.3mf',
+      size: content.length,
+      storage: 'usb',
+    })
+    expect(uploadedPayloads).toEqual([
+      { remotePath: '/Plate_1.gcode.3mf', data: content },
+    ])
+
+    const customDirUpload = await ftps.uploadPrintFile({
+      filename: 'part.gcode',
+      directory: '/cache',
+      size: content.length,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([content]),
+    })
+    expect(customDirUpload.path).toBe('/cache/part.gcode')
+
+    // Validation failures before connecting
+    await expect(ftps.uploadPrintFile({
+      filename: '../escape.3mf',
+      size: 10,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([content]),
+    })).rejects.toThrow('Invalid print filename')
+    await expect(ftps.uploadPrintFile({
+      filename: 'empty.3mf',
+      size: 0,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([]),
+    })).rejects.toThrow('greater than zero')
+
+    // Pre-aborted signal
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('Upload cancelled'))
+    await expect(ftps.uploadPrintFile({
+      filename: 'aborted.3mf',
+      size: 10,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      signal: preAborted.signal,
+      openStream: () => NodeReadable.from([content]),
+    })).rejects.toThrow('Upload cancelled')
+
+    // FTPS error propagation
+    await expect(ftps.uploadPrintFile({
+      filename: 'fail.3mf',
+      size: content.length,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([content]),
+    })).rejects.toThrow('FTPS disk full')
+
+    // Mid-transfer abort closes client and destroys stream
+    let rejectUpload!: (err: Error) => void
+    const midCloseSpy = vi.fn(() => rejectUpload?.(new Error('Client closed')))
+    const midAbortFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn().mockResolvedValue(undefined),
+        uploadFrom: vi.fn((_source: Readable | string) => new Promise<void>((_resolve, reject) => {
+          rejectUpload = reject
+        })),
+        close: midCloseSpy,
+      }),
+    )
+    const midAbort = new AbortController()
+    const midPromise = midAbortFtps.uploadPrintFile({
+      filename: 'mid.3mf',
+      size: content.length,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      signal: midAbort.signal,
+      openStream: () => new PassThrough(),
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    midAbort.abort(new Error('Client disconnected'))
+    await expect(midPromise).rejects.toThrow('Client disconnected')
+    expect(midCloseSpy).toHaveBeenCalled()
+
+    // Missing uploadFrom support
+    const noUploadFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => ({
+        access: vi.fn().mockResolvedValue(undefined),
+        list: vi.fn().mockResolvedValue([]),
+        downloadTo: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn(),
+      }),
+    )
+    await expect(noUploadFtps.uploadPrintFile({
+      filename: 'ok.3mf',
+      size: 5,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      openStream: () => NodeReadable.from([
+        Buffer.from('hello'),
+      ]),
+    })).rejects.toThrow('does not support file uploads')
   })
 })
