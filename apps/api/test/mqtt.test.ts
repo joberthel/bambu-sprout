@@ -171,6 +171,49 @@ describe('bambuBridge', () => {
     })
   })
 
+  it('publishes bounded temperature, fan, jog, and home G-code commands', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'SER2', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    bridge.connect()
+    bridge.setTemperature('nozzle', 220)
+    bridge.setTemperature('bed', 60)
+    bridge.setTemperature('nozzle', 0)
+    bridge.setFanSpeed('part', 0)
+    bridge.setFanSpeed('part', 50)
+    bridge.setFanSpeed('aux', 100)
+    bridge.setFanSpeed('chamber', 25)
+    bridge.jog('X', 10)
+    bridge.jog('Y', -0.10000000000000001)
+    bridge.jog('Z', 0.10000000000000001)
+    bridge.jog('Z', -10, 1200)
+    bridge.jog('X', -0)
+    bridge.home()
+
+    const params = fakeClient.publish.mock.calls.map(call =>
+      (JSON.parse(String(call[1])) as { print: { command: string, param: string } }).print.param,
+    )
+
+    expect(params).toEqual([
+      'M104 S220\n',
+      'M140 S60\n',
+      'M104 S0\n',
+      'M106 P1 S0\n',
+      'M106 P1 S128\n',
+      'M106 P2 S255\n',
+      'M106 P3 S64\n',
+      'G91\nG1 X10 F3000\nG90\n',
+      'G91\nG1 Y-0.1 F3000\nG90\n',
+      'G91\nG1 Z0.1 F600\nG90\n',
+      'G91\nG1 Z-10 F1200\nG90\n',
+      'G91\nG1 X0 F3000\nG90\n',
+      'G28\n',
+    ])
+  })
+
   it('parses P2S telemetry fields including nested chamber temp, lights, job name, nozzle info, wifi, and stages', () => {
     const fakeClient = new FakeMqttClient()
     const bridge = new BambuBridge(

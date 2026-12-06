@@ -1,3 +1,4 @@
+import type { GcodeState } from '../src/mqtt.js'
 import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
@@ -9,11 +10,11 @@ import { MockBambuBridge, MockFtpsClient } from '../src/mock.js'
 import { BambuBridge, createInitialPrinterState } from '../src/mqtt.js'
 import { buildServer, createPrinterClients, registerShutdownHandlers } from '../src/server.js'
 
-function createFakeBridge(connected = true): BridgeLike & EventEmitter {
+function createFakeBridge(connected = true, gcodeState: GcodeState = 'RUNNING'): BridgeLike & EventEmitter {
   const emitter = new EventEmitter()
   const state = createInitialPrinterState()
   state.connected = connected
-  state.gcodeState = 'RUNNING'
+  state.gcodeState = gcodeState
 
   return Object.assign(emitter, {
     getState: () => structuredClone(state),
@@ -22,6 +23,10 @@ function createFakeBridge(connected = true): BridgeLike & EventEmitter {
     stop: vi.fn(),
     setChamberLight: vi.fn(),
     setSpeedLevel: vi.fn(),
+    setTemperature: vi.fn(),
+    setFanSpeed: vi.fn(),
+    jog: vi.fn(),
+    home: vi.fn(),
     sendGcode: vi.fn(),
   })
 }
@@ -664,6 +669,23 @@ describe('buildServer', () => {
       },
 
       {
+        url: '/api/printer/temperature',
+        payload: { target: 'nozzle', celsius: 220 },
+      },
+
+      {
+        url: '/api/printer/fan',
+        payload: { fan: 'part', percent: 50 },
+      },
+
+      {
+        url: '/api/printer/jog',
+        payload: { axis: 'X', distance: 10 },
+      },
+
+      { url: '/api/printer/home' },
+
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -684,6 +706,10 @@ describe('buildServer', () => {
     expect(bridge.stop).not.toHaveBeenCalled()
     expect(bridge.setChamberLight).not.toHaveBeenCalled()
     expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.setTemperature).not.toHaveBeenCalled()
+    expect(bridge.setFanSpeed).not.toHaveBeenCalled()
+    expect(bridge.jog).not.toHaveBeenCalled()
+    expect(bridge.home).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -724,6 +750,19 @@ describe('buildServer', () => {
         payload: { level: 3 },
       },
       {
+        url: '/api/printer/temperature',
+        payload: { target: 'bed', celsius: 60 },
+      },
+      {
+        url: '/api/printer/fan',
+        payload: { fan: 'aux', percent: 75 },
+      },
+      {
+        url: '/api/printer/jog',
+        payload: { axis: 'Z', distance: -10 },
+      },
+      { url: '/api/printer/home' },
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -744,6 +783,10 @@ describe('buildServer', () => {
     expect(bridge.stop).not.toHaveBeenCalled()
     expect(bridge.setChamberLight).not.toHaveBeenCalled()
     expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.setTemperature).not.toHaveBeenCalled()
+    expect(bridge.setFanSpeed).not.toHaveBeenCalled()
+    expect(bridge.jog).not.toHaveBeenCalled()
+    expect(bridge.home).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -772,6 +815,19 @@ describe('buildServer', () => {
         payload: { level: 2 },
       },
       {
+        url: '/api/printer/temperature',
+        payload: { target: 'nozzle', celsius: 200 },
+      },
+      {
+        url: '/api/printer/fan',
+        payload: { fan: 'chamber', percent: 40 },
+      },
+      {
+        url: '/api/printer/jog',
+        payload: { axis: 'Y', distance: 1 },
+      },
+      { url: '/api/printer/home' },
+      {
         url: '/api/printer/gcode',
         payload: { gcode: 'G28' },
       },
@@ -792,6 +848,10 @@ describe('buildServer', () => {
     expect(bridge.stop).not.toHaveBeenCalled()
     expect(bridge.setChamberLight).not.toHaveBeenCalled()
     expect(bridge.setSpeedLevel).not.toHaveBeenCalled()
+    expect(bridge.setTemperature).not.toHaveBeenCalled()
+    expect(bridge.setFanSpeed).not.toHaveBeenCalled()
+    expect(bridge.jog).not.toHaveBeenCalled()
+    expect(bridge.home).not.toHaveBeenCalled()
     expect(bridge.sendGcode).not.toHaveBeenCalled()
 
     await app.close()
@@ -852,6 +912,209 @@ describe('buildServer', () => {
     expect(warnSpy).toHaveBeenCalledWith({ err: disconnectError }, 'Printer command failed')
 
     await app.close()
+  })
+
+  it('validates bounds on temperature, fan, jog, and home endpoints and forwards valid commands', async () => {
+    const bridge = createFakeBridge(true, 'IDLE')
+    const ftps = createFakeFtps()
+    const app = await buildServer({
+      bridge,
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    // Valid temperature commands
+    const nozzleOk = await app.inject({
+      method: 'POST',
+      url: '/api/printer/temperature',
+      payload: { target: 'nozzle', celsius: 220 },
+    })
+    expect(nozzleOk.statusCode).toBe(200)
+    expect(nozzleOk.json()).toEqual({ ok: true })
+    expect(bridge.setTemperature).toHaveBeenCalledWith('nozzle', 220)
+
+    const nozzleZero = await app.inject({
+      method: 'POST',
+      url: '/api/printer/temperature',
+      payload: { target: 'nozzle', celsius: 0 },
+    })
+    expect(nozzleZero.statusCode).toBe(200)
+    expect(bridge.setTemperature).toHaveBeenCalledWith('nozzle', 0)
+
+    const bedOk = await app.inject({
+      method: 'POST',
+      url: '/api/printer/temperature',
+      payload: { target: 'bed', celsius: 110 },
+    })
+    expect(bedOk.statusCode).toBe(200)
+    expect(bridge.setTemperature).toHaveBeenCalledWith('bed', 110)
+
+    // Invalid / out-of-range temperature payloads
+    const badTemps = [
+      { target: 'nozzle', celsius: 350 },
+      { target: 'nozzle', celsius: -1 },
+      { target: 'nozzle', celsius: 220.5 },
+      { target: 'bed', celsius: 120 },
+      { target: 'bed', celsius: -5 },
+      { target: 'chamber', celsius: 40 },
+      { target: 'nozzle', celsius: '220' },
+      {},
+    ]
+    for (const payload of badTemps) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/temperature',
+        payload,
+      })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toEqual({ error: 'Invalid temperature payload' })
+    }
+
+    // Valid fan commands
+    for (const [fan, percent] of [
+      ['part', 0],
+      ['aux', 50],
+      ['chamber', 100],
+    ] as const) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/fan',
+        payload: { fan, percent },
+      })
+      expect(res.statusCode).toBe(200)
+      expect(bridge.setFanSpeed).toHaveBeenCalledWith(fan, percent)
+    }
+
+    // Invalid / out-of-range fan payloads
+    const badFans = [
+      { fan: 'part', percent: 101 },
+      { fan: 'part', percent: -1 },
+      { fan: 'aux', percent: 55.5 },
+      { fan: 'extruder', percent: 50 },
+      { fan: 'chamber' },
+    ]
+    for (const payload of badFans) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/fan',
+        payload,
+      })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toEqual({ error: 'Invalid fan payload' })
+    }
+
+    // Valid jog commands (default and custom feedrate, decimal steps, negative steps)
+    const jogDefault = await app.inject({
+      method: 'POST',
+      url: '/api/printer/jog',
+      payload: { axis: 'X', distance: 0.1 },
+    })
+    expect(jogDefault.statusCode).toBe(200)
+    expect(bridge.jog).toHaveBeenCalledWith('X', 0.1, undefined)
+
+    const jogCustom = await app.inject({
+      method: 'POST',
+      url: '/api/printer/jog',
+      payload: { axis: 'Z', distance: -50, feedrate: 600 },
+    })
+    expect(jogCustom.statusCode).toBe(200)
+    expect(bridge.jog).toHaveBeenCalledWith('Z', -50, 600)
+
+    // Invalid / out-of-range jog payloads
+    const badJogs = [
+      { axis: 'X', distance: 0 },
+      { axis: 'X', distance: 100 },
+      { axis: 'Y', distance: -51 },
+      { axis: 'E', distance: 10 },
+      { axis: 'Z', distance: 10, feedrate: 9999 },
+      { axis: 'Z', distance: 10, feedrate: 30 },
+      { axis: 'Z', distance: 10, feedrate: 600.5 },
+      { axis: 'X', distance: '10' },
+    ]
+    for (const payload of badJogs) {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/printer/jog',
+        payload,
+      })
+      expect(res.statusCode).toBe(400)
+      expect(res.json()).toEqual({ error: 'Invalid jog payload' })
+    }
+
+    // Valid home command
+    const homeOk = await app.inject({ method: 'POST', url: '/api/printer/home' })
+    expect(homeOk.statusCode).toBe(200)
+    expect(homeOk.json()).toEqual({ ok: true })
+    expect(bridge.home).toHaveBeenCalledOnce()
+
+    await app.close()
+  })
+
+  it('rejects jog and home with 409 when printer is active or state is unknown, and allows FINISH/FAILED states', async () => {
+    const lockedStates: GcodeState[] = [
+      'RUNNING',
+      'PREPARE',
+      'PAUSE',
+      'UNKNOWN',
+    ]
+    for (const state of lockedStates) {
+      const bridge = createFakeBridge(true, state)
+      const ftps = createFakeFtps()
+      const app = await buildServer({
+        bridge,
+        ftps,
+        go2rtcUrl: 'http://127.0.0.1:1984',
+      })
+
+      const jogRes = await app.inject({
+        method: 'POST',
+        url: '/api/printer/jog',
+        payload: { axis: 'X', distance: 10 },
+      })
+      expect(jogRes.statusCode).toBe(409)
+      expect(jogRes.json()).toEqual({
+        error: 'Cannot move axes while printer is active or state is unknown',
+      })
+
+      const homeRes = await app.inject({
+        method: 'POST',
+        url: '/api/printer/home',
+      })
+      expect(homeRes.statusCode).toBe(409)
+      expect(homeRes.json()).toEqual({
+        error: 'Cannot move axes while printer is active or state is unknown',
+      })
+
+      expect(bridge.jog).not.toHaveBeenCalled()
+      expect(bridge.home).not.toHaveBeenCalled()
+
+      await app.close()
+    }
+
+    const allowedStates: GcodeState[] = ['IDLE', 'FINISH', 'FAILED']
+    for (const state of allowedStates) {
+      const bridge = createFakeBridge(true, state)
+      const ftps = createFakeFtps()
+      const app = await buildServer({
+        bridge,
+        ftps,
+        go2rtcUrl: 'http://127.0.0.1:1984',
+      })
+
+      const jogRes = await app.inject({
+        method: 'POST',
+        url: '/api/printer/jog',
+        payload: { axis: 'Y', distance: -1 },
+      })
+      expect(jogRes.statusCode).toBe(200)
+      expect(bridge.jog).toHaveBeenCalledWith('Y', -1, undefined)
+
+      const homeRes = await app.inject({ method: 'POST', url: '/api/printer/home' })
+      expect(homeRes.statusCode).toBe(200)
+      expect(bridge.home).toHaveBeenCalledOnce()
+
+      await app.close()
+    }
   })
 })
 

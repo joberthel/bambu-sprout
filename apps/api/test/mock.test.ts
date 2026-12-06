@@ -294,6 +294,58 @@ describe('mockBambuBridge', () => {
     expect(bridge.getState().chamberLightOn).toBe(false)
     expect(bridge.getState().stageLabel).toBe('Auto Bed Leveling')
   })
+
+  it('updates state and emits immediately for setTemperature, setFanSpeed, jog, and home', () => {
+    const bridge = new MockBambuBridge()
+    const listener = vi.fn()
+    bridge.on('state', listener)
+
+    bridge.setTemperature('nozzle', 250)
+    expect(bridge.getState().nozzleTargetTemp).toBe(250)
+    expect(bridge.getLastGcode()).toBe('M104 S250\n')
+
+    bridge.setTemperature('nozzle', 999)
+    expect(bridge.getState().nozzleTargetTemp).toBe(300)
+
+    bridge.setTemperature('bed', 75)
+    expect(bridge.getState().bedTargetTemp).toBe(75)
+    expect(bridge.getLastGcode()).toBe('M140 S75\n')
+
+    bridge.setTemperature('bed', -10)
+    expect(bridge.getState().bedTargetTemp).toBe(0)
+
+    bridge.setFanSpeed('part', 65)
+    expect(bridge.getState().coolingFanSpeed).toBe(65)
+    expect(bridge.getLastGcode()).toBe('M106 P1 S166\n')
+
+    bridge.setFanSpeed('aux', 100)
+    expect(bridge.getState().auxFanSpeed).toBe(100)
+    expect(bridge.getLastGcode()).toBe('M106 P2 S255\n')
+
+    bridge.setFanSpeed('chamber', 30)
+    expect(bridge.getState().chamberFanSpeed).toBe(30)
+    expect(bridge.getLastGcode()).toBe('M106 P3 S77\n')
+
+    bridge.setFanSpeed('chamber', 150)
+    expect(bridge.getState().chamberFanSpeed).toBe(100)
+
+    bridge.jog('X', 0.10000000000000001)
+    expect(bridge.getLastGcode()).toBe('G91\nG1 X0.1 F3000\nG90\n')
+
+    bridge.jog('Z', -10)
+    expect(bridge.getLastGcode()).toBe('G91\nG1 Z-10 F600\nG90\n')
+
+    bridge.jog('Y', 50, 2400)
+    expect(bridge.getLastGcode()).toBe('G91\nG1 Y50 F2400\nG90\n')
+
+    bridge.jog('X', -0)
+    expect(bridge.getLastGcode()).toBe('G91\nG1 X0 F3000\nG90\n')
+
+    bridge.home()
+    expect(bridge.getLastGcode()).toBe('G28\n')
+
+    expect(listener).toHaveBeenCalledTimes(13)
+  })
 })
 
 describe('mockFtpsClient', () => {
