@@ -2,7 +2,10 @@ import type { GcodeState } from '../src/mqtt.js'
 import type { BridgeLike, FtpsLike } from '../src/server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
 import { Readable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { parseEnv } from '../src/env.js'
@@ -1550,6 +1553,54 @@ describe('buildServer', () => {
     ])
     activeReq.destroy()
     pendingReq.destroy()
+  })
+
+  it('serves static assets, falls back to index.html for client routes, and keeps 404 JSON for unknown /api and /ws paths', async () => {
+    const tempDir = await mkdtemp(path.join(os.tmpdir(), 'bambu-sprout-static-'))
+    const indexHtml = '<!doctype html><html><body><div id="app">Bambu Sprout</div></body></html>'
+    const appJs = 'console.log("bambu-sprout-asset")\n'
+    let app: Awaited<ReturnType<typeof buildServer>> | undefined
+
+    try {
+      await mkdir(path.join(tempDir, 'assets'), { recursive: true })
+      await writeFile(path.join(tempDir, 'index.html'), indexHtml, 'utf8')
+      await writeFile(path.join(tempDir, 'assets', 'app.js'), appJs, 'utf8')
+
+      app = await buildServer({
+        bridge: createFakeBridge(),
+        ftps: createFakeFtps(),
+        go2rtcUrl: 'http://127.0.0.1:1984',
+        publicDir: tempDir,
+      })
+
+      const rootRes = await app.inject({ method: 'GET', url: '/' })
+      expect(rootRes.statusCode).toBe(200)
+      expect(rootRes.headers['content-type']).toContain('text/html')
+      expect(rootRes.body).toBe(indexHtml)
+
+      const assetRes = await app.inject({ method: 'GET', url: '/assets/app.js' })
+      expect(assetRes.statusCode).toBe(200)
+      expect(assetRes.headers['content-type']).toContain('javascript')
+      expect(assetRes.body).toBe(appJs)
+
+      const spaRes = await app.inject({ method: 'GET', url: '/some/client/route' })
+      expect(spaRes.statusCode).toBe(200)
+      expect(spaRes.headers['content-type']).toContain('text/html')
+      expect(spaRes.body).toBe(indexHtml)
+
+      const apiNotFound = await app.inject({ method: 'GET', url: '/api/unknown' })
+      expect(apiNotFound.statusCode).toBe(404)
+      expect(apiNotFound.json()).toEqual({ error: 'Not Found' })
+
+      const wsNotFound = await app.inject({ method: 'GET', url: '/ws/unknown' })
+      expect(wsNotFound.statusCode).toBe(404)
+      expect(wsNotFound.json()).toEqual({ error: 'Not Found' })
+    }
+    finally {
+      if (app)
+        await app.close()
+      await rm(tempDir, { recursive: true, force: true })
+    }
   })
 })
 
