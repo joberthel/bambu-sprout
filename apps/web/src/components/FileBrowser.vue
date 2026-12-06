@@ -33,8 +33,6 @@ export interface PrinterFile {
   storage: StorageSource
 }
 
-export type SdCardFile = PrinterFile
-
 interface FilesResponse {
   prints?: PrinterFile[]
   timelapses?: PrinterFile[]
@@ -557,7 +555,7 @@ onBeforeUnmount(() => {
           Printer Storage
         </h2>
         <p class="text-[11px] text-zinc-500">
-          Internal memory &amp; USB stick models and timelapses
+          Internal Storage &amp; USB Stick models and timelapses
         </p>
       </div>
       <Button
@@ -578,7 +576,7 @@ onBeforeUnmount(() => {
         <div class="flex items-center justify-between gap-2 text-xs">
           <span class="flex items-center gap-1.5 font-medium text-zinc-200">
             <HardDrive class="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-            <span>Internal</span>
+            <span>Internal Storage</span>
           </span>
           <span
             class="truncate text-[11px] tabular-nums"
