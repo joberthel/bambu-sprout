@@ -88,6 +88,7 @@ const printSuccess = ref<string | null>(null)
 let listAbortController: AbortController | null = null
 let printAbortController: AbortController | null = null
 let successTimer: ReturnType<typeof setTimeout> | null = null
+let previewVideoOwner: string | null = null
 
 const tabs = computed<TabItem[]>(() => [
   { value: 'prints', label: 'Prints', count: prints.value.length },
@@ -200,14 +201,21 @@ function timelapseDownloadUrl(filename: string): string {
   return `/api/timelapses/${encodeURIComponent(filename)}?download=1`
 }
 
-function setPreviewVideoRef(el: Element | ComponentPublicInstance | null): void {
-  previewVideoEl.value = el instanceof HTMLVideoElement
-    ? el
-    : null
+function setPreviewVideoRef(filename: string, el: Element | ComponentPublicInstance | null): void {
+  if (el instanceof HTMLVideoElement) {
+    previewVideoEl.value = el
+    previewVideoOwner = filename
+  }
+  else if (previewVideoOwner === filename) {
+    previewVideoEl.value = null
+    previewVideoOwner = null
+  }
 }
 
 function teardownPreviewVideo(): void {
   const video = previewVideoEl.value
+  previewVideoEl.value = null
+  previewVideoOwner = null
   if (!video)
     return
   video.pause()
@@ -652,7 +660,7 @@ onBeforeUnmount(() => {
             class="overflow-hidden rounded-xl border border-zinc-800 bg-black"
           >
             <video
-              :ref="setPreviewVideoRef"
+              :ref="el => setPreviewVideoRef(file.name, el)"
               controls
               playsinline
               preload="metadata"
