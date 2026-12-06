@@ -1583,18 +1583,33 @@ describe('buildServer', () => {
       expect(assetRes.headers['content-type']).toContain('javascript')
       expect(assetRes.body).toBe(appJs)
 
-      const spaRes = await app.inject({ method: 'GET', url: '/some/client/route' })
-      expect(spaRes.statusCode).toBe(200)
-      expect(spaRes.headers['content-type']).toContain('text/html')
-      expect(spaRes.body).toBe(indexHtml)
+      for (const clientRoute of ['/api-docs', '/workspace', '/some/client/route']) {
+        const spaRes = await app.inject({ method: 'GET', url: clientRoute })
+        expect(spaRes.statusCode).toBe(200)
+        expect(spaRes.headers['content-type']).toContain('text/html')
+        expect(spaRes.body).toBe(indexHtml)
+      }
 
-      const apiNotFound = await app.inject({ method: 'GET', url: '/api/unknown' })
-      expect(apiNotFound.statusCode).toBe(404)
-      expect(apiNotFound.json()).toEqual({ error: 'Not Found' })
+      const headSpaRes = await app.inject({ method: 'HEAD', url: '/some/client/route' })
+      expect(headSpaRes.statusCode).toBe(200)
+      expect(headSpaRes.headers['content-type']).toContain('text/html')
 
-      const wsNotFound = await app.inject({ method: 'GET', url: '/ws/unknown' })
-      expect(wsNotFound.statusCode).toBe(404)
-      expect(wsNotFound.json()).toEqual({ error: 'Not Found' })
+      const postSpaRes = await app.inject({ method: 'POST', url: '/some/client/route' })
+      expect(postSpaRes.statusCode).toBe(404)
+      expect(postSpaRes.json()).toEqual({ error: 'Not Found' })
+
+      const reservedPaths = [
+        '/api',
+        '/api?foo=1',
+        '/ws/',
+        '/api/unknown',
+        '/ws/unknown',
+      ]
+      for (const reservedPath of reservedPaths) {
+        const reservedNotFound = await app.inject({ method: 'GET', url: reservedPath })
+        expect(reservedNotFound.statusCode).toBe(404)
+        expect(reservedNotFound.json()).toEqual({ error: 'Not Found' })
+      }
     }
     finally {
       if (app)

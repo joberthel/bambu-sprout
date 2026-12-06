@@ -740,7 +740,9 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     })
 
     app.setNotFoundHandler((request, reply) => {
-      if (request.url.startsWith('/api') || request.url.startsWith('/ws'))
+      const pathname = request.url.split('?')[0] ?? request.url
+      const isReservedPath = /^\/(?:api|ws)(?:\/|$)/.test(pathname)
+      if ((request.method !== 'GET' && request.method !== 'HEAD') || isReservedPath)
         return reply.code(404).send({ error: 'Not Found' })
       return reply.sendFile('index.html')
     })
