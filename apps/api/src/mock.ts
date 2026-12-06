@@ -1,0 +1,312 @@
+import type { SdCardFile } from './ftps.js'
+import type { HmsRawEntry } from './hms.js'
+import type { PrinterState, SpeedLevel } from './mqtt.js'
+import type { BridgeLike, FtpsLike } from './server.js'
+import { EventEmitter } from 'node:events'
+import { resolveHmsEntries } from './hms.js'
+
+export interface MockBridgeOptions {
+  tickIntervalMs?: number
+  initialState?: Partial<PrinterState>
+}
+
+const DEFAULT_TICK_INTERVAL_MS = 3000
+const AMBIENT_TEMP = 25
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function stepTemperature(current: number, target: number, maxStep: number): number {
+  const effectiveTarget = target > 0
+    ? target
+    : AMBIENT_TEMP
+  const delta = effectiveTarget - current
+  if (Math.abs(delta) <= maxStep)
+    return effectiveTarget
+  return Math.round((current + Math.sign(delta) * maxStep) * 10) / 10
+}
+
+export function createMockPrinterState(overrides?: Partial<PrinterState>): PrinterState {
+  return {
+    connected: false,
+    updatedAt: null,
+    gcodeState: 'RUNNING',
+    progressPercent: 42,
+    remainingMinutes: 58,
+    layerNum: 105,
+    totalLayerNum: 250,
+    nozzleTemp: 220,
+    nozzleTargetTemp: 220,
+    bedTemp: 60,
+    bedTargetTemp: 60,
+    chamberTemp: 34,
+    coolingFanSpeed: 80,
+    auxFanSpeed: 50,
+    chamberFanSpeed: 40,
+    speedLevel: 2,
+    stageCurrent: 0,
+    hms: [],
+    ams: [
+      {
+        id: '0',
+        humidity: '2',
+        temp: '23.1',
+        trays: [
+          {
+            id: '0',
+            trayType: 'PLA',
+            trayColor: '00AE42FF',
+            remain: 84,
+          },
+          {
+            id: '1',
+            trayType: 'PLA',
+            trayColor: 'FFFFFFFF',
+            remain: 62,
+          },
+          {
+            id: '2',
+            trayType: 'PETG',
+            trayColor: '161616FF',
+            remain: 47,
+          },
+          {
+            id: '3',
+            trayType: 'PLA',
+            trayColor: 'FF6A13FF',
+            remain: 95,
+          },
+        ],
+      },
+    ],
+    ...overrides,
+  }
+}
+
+export class MockBambuBridge extends EventEmitter implements BridgeLike {
+  private readonly tickIntervalMs: number
+  private state: PrinterState
+  private timer: ReturnType<typeof setInterval> | null = null
+  private chamberLightMode: 'on' | 'off' = 'on'
+  private lastGcode: string | null = null
+
+  constructor(options: MockBridgeOptions = {}) {
+    super()
+    this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS
+    this.state = createMockPrinterState(options.initialState)
+  }
+
+  getState(): PrinterState {
+    return structuredClone(this.state)
+  }
+
+  getChamberLightMode(): 'on' | 'off' {
+    return this.chamberLightMode
+  }
+
+  getLastGcode(): string | null {
+    return this.lastGcode
+  }
+
+  connect(): void {
+    if (this.timer)
+      return
+
+    this.state.connected = true
+    this.emitState()
+
+    this.timer = setInterval(() => {
+      this.tick()
+    }, this.tickIntervalMs)
+    this.timer.unref()
+  }
+
+  disconnect(): void {
+    if (this.timer) {
+      clearInterval(this.timer)
+      this.timer = null
+    }
+
+    if (this.state.connected) {
+      this.state.connected = false
+      this.emitState()
+    }
+  }
+
+  pause(): void {
+    this.state.gcodeState = 'PAUSE'
+    this.emitState()
+  }
+
+  resume(): void {
+    this.state.gcodeState = 'RUNNING'
+    this.emitState()
+  }
+
+  stop(): void {
+    this.state.gcodeState = 'IDLE'
+    this.state.progressPercent = 0
+    this.state.remainingMinutes = 0
+    this.state.layerNum = 0
+    this.state.nozzleTargetTemp = 0
+    this.state.bedTargetTemp = 0
+    this.state.coolingFanSpeed = 0
+    this.state.auxFanSpeed = 0
+    this.state.chamberFanSpeed = 0
+    this.state.stageCurrent = -1
+    this.emitState()
+  }
+
+  setChamberLight(mode: 'on' | 'off'): void {
+    this.chamberLightMode = mode
+    this.emitState()
+  }
+
+  setSpeedLevel(level: SpeedLevel): void {
+    this.state.speedLevel = level
+    this.emitState()
+  }
+
+  sendGcode(param: string): void {
+    this.lastGcode = param
+    const lines = param.split(/\r?\n/)
+    for (const rawLine of lines) {
+      const line = rawLine.split(';')[0]?.trim().toUpperCase() ?? ''
+      if (!line)
+        continue
+
+      const tokens = line.split(/\s+/)
+      const command = tokens[0]
+      const readParam = (prefix: string): number | undefined => {
+        const token = tokens.slice(1).find(item => item.startsWith(prefix))
+        if (!token)
+          return undefined
+        const parsed = Number(token.slice(prefix.length))
+        if (!Number.isFinite(parsed))
+          return undefined
+        return parsed
+      }
+
+      if (command === 'M104' || command === 'M109') {
+        const temp = readParam('S')
+        if (temp !== undefined)
+          this.state.nozzleTargetTemp = clamp(Math.round(temp), 0, 300)
+      }
+      else if (command === 'M140' || command === 'M190') {
+        const temp = readParam('S')
+        if (temp !== undefined)
+          this.state.bedTargetTemp = clamp(Math.round(temp), 0, 110)
+      }
+      else if (command === 'M106') {
+        const fanIndex = readParam('P')
+        const rawSpeed = readParam('S')
+        if (fanIndex !== undefined && rawSpeed !== undefined) {
+          const percent = clamp(Math.round((rawSpeed / 255) * 100), 0, 100)
+          if (fanIndex === 1)
+            this.state.coolingFanSpeed = percent
+          else if (fanIndex === 2)
+            this.state.auxFanSpeed = percent
+          else if (fanIndex === 3)
+            this.state.chamberFanSpeed = percent
+        }
+      }
+    }
+
+    this.emitState()
+  }
+
+  setHmsAlerts(entries: HmsRawEntry[]): void {
+    this.state.hms = resolveHmsEntries(entries)
+    this.emitState()
+  }
+
+  private tick(): void {
+    this.state.nozzleTemp = stepTemperature(this.state.nozzleTemp, this.state.nozzleTargetTemp, 5)
+    this.state.bedTemp = stepTemperature(this.state.bedTemp, this.state.bedTargetTemp, 2)
+
+    const targetChamberTemp = this.state.gcodeState === 'RUNNING' || this.state.gcodeState === 'PAUSE'
+      ? 34
+      : AMBIENT_TEMP
+    this.state.chamberTemp = stepTemperature(this.state.chamberTemp, targetChamberTemp, 0.5)
+
+    if (this.state.gcodeState === 'RUNNING') {
+      this.state.progressPercent = Math.min(100, this.state.progressPercent + 1)
+      this.state.layerNum = Math.min(
+        this.state.totalLayerNum,
+        Math.round((this.state.progressPercent / 100) * this.state.totalLayerNum),
+      )
+      this.state.remainingMinutes = Math.max(0, this.state.remainingMinutes - 1)
+
+      if (this.state.progressPercent >= 100) {
+        this.state.gcodeState = 'FINISH'
+        this.state.remainingMinutes = 0
+        this.state.layerNum = this.state.totalLayerNum
+        this.state.nozzleTargetTemp = 0
+        this.state.bedTargetTemp = 0
+      }
+    }
+
+    this.emitState()
+  }
+
+  private emitState(): void {
+    this.state.updatedAt = new Date().toISOString()
+    this.emit('state', this.getState())
+  }
+}
+
+const SAMPLE_PRINT_FILES: ReadonlyArray<Omit<SdCardFile, 'path'>> = [
+  {
+    name: '3DBenchy_PLA_18m.3mf',
+    size: 1_842_910,
+    modifiedAt: '2026-04-01T14:20:00.000Z',
+  },
+  {
+    name: 'Gridfinity_2x3_Bin.3mf',
+    size: 4_521_088,
+    modifiedAt: '2026-04-02T09:10:00.000Z',
+  },
+  {
+    name: 'Cable_Clip_PETG.gcode',
+    size: 742_155,
+    modifiedAt: '2026-04-03T18:45:00.000Z',
+  },
+]
+
+const SAMPLE_TIMELAPSE_FILES: ReadonlyArray<Omit<SdCardFile, 'path'>> = [
+  {
+    name: 'timelapse_2026-04-01_14-22-10.mp4',
+    size: 18_432_000,
+    modifiedAt: '2026-04-01T14:38:00.000Z',
+  },
+  {
+    name: 'timelapse_2026-04-02_09-15-44.mp4',
+    size: 27_104_512,
+    modifiedAt: '2026-04-02T10:12:00.000Z',
+  },
+]
+
+function normalizeDirectory(directory: string): string {
+  return directory.endsWith('/')
+    ? directory.slice(0, -1)
+    : directory
+}
+
+export class MockFtpsClient implements FtpsLike {
+  async listPrintFiles(directory = '/'): Promise<SdCardFile[]> {
+    const prefix = normalizeDirectory(directory)
+    return SAMPLE_PRINT_FILES.map(file => ({
+      ...file,
+      path: `${prefix}/${file.name}`,
+    }))
+  }
+
+  async listTimelapses(directory = '/timelapse'): Promise<SdCardFile[]> {
+    const prefix = normalizeDirectory(directory)
+    return SAMPLE_TIMELAPSE_FILES.map(file => ({
+      ...file,
+      path: `${prefix}/${file.name}`,
+    }))
+  }
+}

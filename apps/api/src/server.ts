@@ -1,5 +1,6 @@
-import type { FastifyInstance } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
+import type { AppEnv } from './env.js'
 import type { SdCardFile } from './ftps.js'
 import type { PrinterState, SpeedLevel } from './mqtt.js'
 import { existsSync } from 'node:fs'
@@ -14,6 +15,7 @@ import Fastify from 'fastify'
 import { z } from 'zod'
 import { parseEnv } from './env.js'
 import { BambuFtpsClient } from './ftps.js'
+import { MockBambuBridge, MockFtpsClient } from './mock.js'
 import { BambuBridge } from './mqtt.js'
 
 export interface BridgeLike {
@@ -28,6 +30,11 @@ export interface BridgeLike {
   sendGcode: (param: string) => void
 }
 
+export interface ConnectableBridge extends BridgeLike {
+  connect: () => void
+  disconnect: () => void
+}
+
 export interface FtpsLike {
   listPrintFiles: (directory?: string) => Promise<SdCardFile[]>
   listTimelapses: (directory?: string) => Promise<SdCardFile[]>
@@ -40,6 +47,29 @@ export interface ServerOptions {
   publicDir?: string
   fetchImpl?: typeof fetch
   logger?: boolean
+  readOnly?: boolean
+  mock?: boolean
+}
+
+export function createPrinterClients(env: AppEnv): { bridge: ConnectableBridge, ftps: FtpsLike } {
+  if (env.BAMBU_MOCK) {
+    return {
+      bridge: new MockBambuBridge(),
+      ftps: new MockFtpsClient(),
+    }
+  }
+
+  return {
+    bridge: new BambuBridge({
+      ip: env.BAMBU_IP,
+      serial: env.BAMBU_SERIAL,
+      accessCode: env.BAMBU_ACCESS_CODE,
+    }),
+    ftps: new BambuFtpsClient({
+      ip: env.BAMBU_IP,
+      accessCode: env.BAMBU_ACCESS_CODE,
+    }),
+  }
 }
 
 const lightBodySchema = z.object({
@@ -62,6 +92,8 @@ const gcodeBodySchema = z.object({
 export async function buildServer(options: ServerOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false })
   const fetchImpl = options.fetchImpl ?? fetch
+  const readOnly = options.readOnly ?? false
+  const mock = options.mock ?? false
   const sockets = new Set<WebSocket>()
 
   await app.register(fastifyWebsocket)
@@ -82,29 +114,37 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     sockets.clear()
   })
 
+  const rejectIfReadOnly = async (_request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> => {
+    if (readOnly)
+      return reply.code(403).send({ error: 'Printer is in read-only mode' })
+    return undefined
+  }
+
   app.get('/api/health', async () => ({
     status: 'ok',
     printerConnected: options.bridge.getState().connected,
+    readOnly,
+    mock,
   }))
 
   app.get('/api/printer/state', async () => options.bridge.getState())
 
-  app.post('/api/printer/pause', async () => {
+  app.post('/api/printer/pause', { preHandler: rejectIfReadOnly }, async () => {
     options.bridge.pause()
     return { ok: true }
   })
 
-  app.post('/api/printer/resume', async () => {
+  app.post('/api/printer/resume', { preHandler: rejectIfReadOnly }, async () => {
     options.bridge.resume()
     return { ok: true }
   })
 
-  app.post('/api/printer/stop', async () => {
+  app.post('/api/printer/stop', { preHandler: rejectIfReadOnly }, async () => {
     options.bridge.stop()
     return { ok: true }
   })
 
-  app.post('/api/printer/light', async (request, reply) => {
+  app.post('/api/printer/light', { preHandler: rejectIfReadOnly }, async (request, reply) => {
     const parsed = lightBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid light mode' })
@@ -113,7 +153,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { ok: true }
   })
 
-  app.post('/api/printer/speed', async (request, reply) => {
+  app.post('/api/printer/speed', { preHandler: rejectIfReadOnly }, async (request, reply) => {
     const parsed = speedBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid speed level' })
@@ -122,7 +162,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     return { ok: true }
   })
 
-  app.post('/api/printer/gcode', async (request, reply) => {
+  app.post('/api/printer/gcode', { preHandler: rejectIfReadOnly }, async (request, reply) => {
     const parsed = gcodeBodySchema.safeParse(request.body)
     if (!parsed.success)
       return reply.code(400).send({ error: 'Invalid G-code payload' })
@@ -190,15 +230,7 @@ async function start(): Promise<void> {
   })
 
   const env = parseEnv(process.env)
-  const bridge = new BambuBridge({
-    ip: env.BAMBU_IP,
-    serial: env.BAMBU_SERIAL,
-    accessCode: env.BAMBU_ACCESS_CODE,
-  })
-  const ftps = new BambuFtpsClient({
-    ip: env.BAMBU_IP,
-    accessCode: env.BAMBU_ACCESS_CODE,
-  })
+  const { bridge, ftps } = createPrinterClients(env)
 
   const defaultPublicDir = path.resolve(currentDir, '../public')
   const app = await buildServer({
@@ -207,6 +239,8 @@ async function start(): Promise<void> {
     go2rtcUrl: env.GO2RTC_URL,
     publicDir: env.PUBLIC_DIR ?? defaultPublicDir,
     logger: true,
+    readOnly: env.BAMBU_READ_ONLY,
+    mock: env.BAMBU_MOCK,
   })
 
   bridge.connect()
