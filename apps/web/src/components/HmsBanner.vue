@@ -2,14 +2,17 @@
 import type { Component } from 'vue'
 import type { HmsAlert, HmsSeverity } from '@/composables/usePrinterWs'
 import { AlertOctagon, AlertTriangle, ChevronDown, ExternalLink, Info } from '@lucide/vue'
-import { computed, ref, useId, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 
 const props = defineProps<{
   alerts: HmsAlert[]
 }>()
 
 const expanded = ref(false)
-const detailsId = useId()
 
 const SEVERITY_RANK: Record<HmsSeverity, number> = {
   info: 1,
@@ -146,104 +149,110 @@ watch(() => props.alerts.length, (nextLength) => {
 </script>
 
 <template>
-  <section
+  <Collapsible
     v-if="primaryAlert"
+    v-model:open="expanded"
+    as="section"
     aria-label="Printer alerts"
     class="overflow-hidden rounded-xl border shadow-sm transition-colors"
     :class="bannerTheme.container"
   >
-    <div class="flex items-start gap-3 px-4 py-3">
+    <Alert
+      :role="isUrgent ? 'alert' : 'status'"
+      :aria-live="isUrgent ? 'assertive' : 'polite'"
+      class="gap-y-1 border-0 bg-transparent px-4 py-3 text-inherit shadow-none has-[>svg]:gap-x-3 has-data-[slot=alert-action]:pr-14 sm:has-data-[slot=alert-action]:pr-24"
+    >
       <component
         :is="bannerIcon"
-        class="mt-0.5 h-5 w-5 shrink-0"
+        class="size-5 shrink-0"
         :class="bannerTheme.icon"
         aria-hidden="true"
       />
 
-      <div
-        :role="isUrgent ? 'alert' : 'status'"
-        :aria-live="isUrgent ? 'assertive' : 'polite'"
-        class="min-w-0 flex-1 space-y-1"
-      >
-        <div class="flex flex-wrap items-center gap-2">
-          <span
-            class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
-            :class="bannerTheme.badge"
+      <AlertTitle class="flex flex-wrap items-center gap-2 font-normal">
+        <Badge
+          variant="outline"
+          class="h-auto px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide"
+          :class="bannerTheme.badge"
+        >
+          {{ getSeverityLabel(highestSeverity) }}
+        </Badge>
+        <span class="text-xs font-medium opacity-85">
+          {{ alertCountLabel }}
+        </span>
+      </AlertTitle>
+
+      <AlertDescription class="text-sm font-medium leading-snug text-current">
+        {{ primaryAlert.message }}
+      </AlertDescription>
+
+      <AlertAction class="top-2.5 right-3">
+        <CollapsibleTrigger as-child>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="gap-1 text-current opacity-85 hover:bg-white/[0.08] hover:text-current hover:opacity-100"
+            :class="bannerTheme.focusRing"
           >
-            {{ getSeverityLabel(highestSeverity) }}
-          </span>
-          <span class="text-xs font-medium opacity-85">
-            {{ alertCountLabel }}
-          </span>
-        </div>
+            <span class="sr-only sm:not-sr-only">{{ expanded ? 'Hide' : 'Details' }}</span>
+            <ChevronDown
+              class="size-4 transition-transform duration-200"
+              :class="expanded ? 'rotate-180' : ''"
+              aria-hidden="true"
+            />
+          </Button>
+        </CollapsibleTrigger>
+      </AlertAction>
+    </Alert>
 
-        <p class="text-sm font-medium leading-snug">
-          {{ primaryAlert.message }}
-        </p>
-      </div>
-
-      <button
-        type="button"
-        class="mt-0.5 flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium opacity-85 transition-colors hover:bg-white/[0.06] hover:opacity-100 focus-visible:outline-none focus-visible:ring-2"
-        :class="bannerTheme.focusRing"
-        :aria-expanded="expanded"
-        :aria-controls="expanded ? detailsId : undefined"
-        @click="expanded = !expanded"
-      >
-        <span class="sr-only sm:not-sr-only">{{ expanded ? 'Hide' : 'Details' }}</span>
-        <ChevronDown
-          class="h-4 w-4 transition-transform duration-200"
-          :class="expanded ? 'rotate-180' : ''"
-          aria-hidden="true"
-        />
-      </button>
-    </div>
-
-    <div
-      v-if="expanded"
-      :id="detailsId"
-      class="border-t bg-zinc-950/45 px-4 py-3"
+    <CollapsibleContent
+      class="border-t bg-background/45 px-4 py-3"
       :class="bannerTheme.divider"
     >
       <ul class="space-y-2.5">
         <li
           v-for="(alert, index) in sortedAlerts"
           :key="`${alert.id}-${index}`"
-          class="rounded-lg border bg-zinc-950/60 p-3"
+          class="rounded-lg border bg-background/60 p-3"
           :class="getSeverityTheme(alert.severity).divider"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2">
-              <span
-                class="inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+              <Badge
+                variant="outline"
+                class="h-auto px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
                 :class="getSeverityTheme(alert.severity).badge"
               >
                 {{ getSeverityLabel(alert.severity) }}
-              </span>
-              <code class="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+              </Badge>
+              <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground/90">
                 HMS_{{ alert.id }}
               </code>
             </div>
 
-            <a
+            <Button
               v-if="isSafeWikiUrl(alert.wikiUrl)"
+              as="a"
+              variant="link"
+              size="xs"
               :href="alert.wikiUrl"
               target="_blank"
               rel="noopener noreferrer"
               :aria-label="`Open Bambu Wiki guide for HMS_${alert.id}`"
-              class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2"
+              class="h-auto gap-1 px-1.5 py-0.5 text-xs"
               :class="getSeverityTheme(alert.severity).link"
             >
               <span>Bambu Wiki</span>
-              <ExternalLink class="h-3.5 w-3.5" aria-hidden="true" />
-            </a>
+              <ExternalLink class="size-3.5" aria-hidden="true" />
+            </Button>
           </div>
 
-          <p class="mt-2 text-xs leading-relaxed text-zinc-200">
+          <p class="mt-2 text-xs leading-relaxed text-foreground/90">
             {{ alert.message }}
           </p>
         </li>
       </ul>
-    </div>
-  </section>
+    </CollapsibleContent>
+  </Collapsible>
 </template>

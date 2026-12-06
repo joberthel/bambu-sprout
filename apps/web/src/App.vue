@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { BadgeVariant } from '@/components/ui/Badge.vue'
+import type { BadgeVariants } from '@/components/ui/badge'
 import { Clock, Fan, Flame, Layers, Thermometer, Wifi, WifiOff } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AmsStatus from '@/components/AmsStatus.vue'
@@ -8,10 +8,16 @@ import ControlDrawer from '@/components/ControlDrawer.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
 import HmsBanner from '@/components/HmsBanner.vue'
 import SlicerDrawer from '@/components/SlicerDrawer.vue'
-import Badge from '@/components/ui/Badge.vue'
-import Card from '@/components/ui/Card.vue'
-import Progress from '@/components/ui/Progress.vue'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Progress } from '@/components/ui/progress'
+import { Separator } from '@/components/ui/separator'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { usePrinterWs } from '@/composables/usePrinterWs'
+
+type BadgeVariant = NonNullable<BadgeVariants['variant']>
 
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
 const fileBrowserRef = ref<InstanceType<typeof FileBrowser> | null>(null)
@@ -96,12 +102,13 @@ const nozzleSpec = computed(() => {
 
 const gcodeStateBadgeVariant = computed<BadgeVariant>(() => {
   switch (telemetry.value.gcodeState) {
-    case 'RUNNING':
-      return 'success'
-    case 'PAUSE':
-      return 'warning'
     case 'FAILED':
       return 'destructive'
+    case 'RUNNING':
+    case 'PAUSE':
+    case 'PREPARE':
+    case 'FINISH':
+      return 'outline'
     default:
       return 'secondary'
   }
@@ -109,10 +116,16 @@ const gcodeStateBadgeVariant = computed<BadgeVariant>(() => {
 
 const gcodeStateBadgeClass = computed(() => {
   switch (telemetry.value.gcodeState) {
+    case 'RUNNING':
+      return 'shrink-0 border-emerald-500/30 bg-emerald-500/15 text-emerald-400'
+    case 'PAUSE':
+      return 'shrink-0 border-amber-500/30 bg-amber-500/15 text-amber-400'
     case 'PREPARE':
       return 'shrink-0 border-sky-500/30 bg-sky-500/15 text-sky-400'
     case 'FINISH':
       return 'shrink-0 border-teal-500/30 bg-teal-500/15 text-teal-300'
+    case 'FAILED':
+      return 'shrink-0 border-destructive/30'
     default:
       return 'shrink-0'
   }
@@ -121,304 +134,322 @@ const gcodeStateBadgeClass = computed(() => {
 const progressBarClass = computed(() => {
   switch (telemetry.value.gcodeState) {
     case 'PAUSE':
-      return 'bg-amber-400'
+      return '**:data-[slot=progress-indicator]:bg-amber-400'
     case 'PREPARE':
-      return 'bg-sky-400'
+      return '**:data-[slot=progress-indicator]:bg-sky-400'
     case 'FAILED':
-      return 'bg-rose-500'
+      return '**:data-[slot=progress-indicator]:bg-rose-500'
     default:
-      return 'bg-emerald-500'
+      return '**:data-[slot=progress-indicator]:bg-emerald-500'
   }
 })
 </script>
 
 <template>
-  <main class="safe-area-shell mx-auto flex min-h-dvh max-w-2xl flex-col gap-4">
-    <div
-      role="status"
-      aria-live="polite"
-      :class="isOffline
-        ? 'flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200'
-        : 'sr-only'"
-    >
-      <template v-if="isOffline">
+  <TooltipProvider>
+    <main class="safe-area-shell mx-auto flex min-h-dvh max-w-2xl flex-col gap-4">
+      <Alert
+        role="status"
+        aria-live="polite"
+        :class="isOffline
+          ? 'items-center border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-200'
+          : 'sr-only'"
+      >
         <WifiOff
-          class="h-3.5 w-3.5 shrink-0 text-amber-400"
+          v-if="isOffline"
+          class="size-3.5 text-amber-400"
           aria-hidden="true"
         />
-        <span>Device is offline. Live telemetry and controls will resume when connectivity returns.</span>
-      </template>
-    </div>
+        <AlertDescription
+          v-if="isOffline"
+          class="text-xs text-amber-200"
+        >
+          Device is offline. Live telemetry and controls will resume when connectivity returns.
+        </AlertDescription>
+      </Alert>
 
-    <header class="flex flex-col gap-2.5">
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2">
-          <h1 class="truncate text-lg font-semibold tracking-tight text-white">
-            Bambu Sprout
-          </h1>
+      <header class="flex flex-col gap-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-2">
+            <h1 class="truncate text-lg font-semibold tracking-tight text-foreground">
+              Bambu Sprout
+            </h1>
+            <Badge
+              v-if="serverMeta.mock"
+              variant="outline"
+              class="border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300"
+            >
+              Mock
+            </Badge>
+            <Badge
+              v-if="serverMeta.readOnly"
+              variant="outline"
+              class="border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-300"
+            >
+              Read-Only
+            </Badge>
+          </div>
+
           <Badge
-            v-if="serverMeta.mock"
-            variant="outline"
-            class="border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300"
+            :variant="gcodeStateBadgeVariant"
+            :class="gcodeStateBadgeClass"
           >
-            Mock
-          </Badge>
-          <Badge
-            v-if="serverMeta.readOnly"
-            variant="warning"
-            class="px-2 py-0.5 text-[11px]"
-          >
-            Read-Only
+            {{ telemetry.gcodeState }}
           </Badge>
         </div>
 
-        <Badge
-          :variant="gcodeStateBadgeVariant"
-          :class="gcodeStateBadgeClass"
-        >
-          {{ telemetry.gcodeState }}
-        </Badge>
-      </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <Badge
+            variant="outline"
+            class="h-6 gap-1.5 bg-card/80 px-2.5 text-xs font-normal text-foreground/90"
+          >
+            <span
+              class="h-2 w-2 rounded-full"
+              :class="wsConnected
+                ? 'bg-emerald-400'
+                : reconnecting
+                  ? 'animate-pulse bg-amber-400'
+                  : 'bg-muted-foreground/50'"
+            />
+            <span>
+              WS: {{ wsConnected ? 'Connected' : reconnecting ? 'Reconnecting' : 'Offline' }}
+            </span>
+          </Badge>
 
-      <div class="flex flex-wrap items-center gap-2 text-xs">
-        <span
-          class="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 text-zinc-300"
-        >
-          <span
-            class="h-2 w-2 rounded-full"
-            :class="wsConnected
-              ? 'bg-emerald-400'
-              : reconnecting
-                ? 'animate-pulse bg-amber-400'
-                : 'bg-zinc-600'"
-          />
-          <span>
-            WS: {{ wsConnected ? 'Connected' : reconnecting ? 'Reconnecting' : 'Offline' }}
-          </span>
-        </span>
+          <Badge
+            variant="outline"
+            class="h-6 gap-1.5 bg-card/80 px-2.5 text-xs font-normal transition-opacity"
+            :class="wsConnected ? 'text-foreground/90' : 'text-muted-foreground opacity-70'"
+          >
+            <span
+              class="h-2 w-2 rounded-full"
+              :class="wsConnected && telemetry.connected ? 'bg-emerald-400' : 'bg-muted-foreground/50'"
+            />
+            <span>
+              Printer: {{ !wsConnected ? 'Unknown' : telemetry.connected ? 'Connected' : 'Offline' }}
+            </span>
+          </Badge>
 
-        <span
-          class="inline-flex items-center gap-1.5 rounded-full border border-zinc-800 bg-zinc-900/80 px-2.5 py-1 transition-opacity"
-          :class="wsConnected ? 'text-zinc-300' : 'text-zinc-500 opacity-70'"
-        >
-          <span
-            class="h-2 w-2 rounded-full"
-            :class="wsConnected && telemetry.connected ? 'bg-emerald-400' : 'bg-zinc-600'"
-          />
-          <span>
-            Printer: {{ !wsConnected ? 'Unknown' : telemetry.connected ? 'Connected' : 'Offline' }}
-          </span>
-        </span>
+          <Button
+            v-if="serverMeta.mock"
+            type="button"
+            variant="outline"
+            size="xs"
+            :disabled="togglingMockHms"
+            class="rounded-full border-violet-500/30 bg-violet-500/10 px-2.5 text-violet-300 hover:bg-violet-500/20 hover:text-violet-200 focus-visible:ring-violet-400"
+            @click="toggleMockHmsAlert"
+          >
+            {{ telemetry.hms.length > 0 ? 'Clear Sample HMS' : 'Test Sample HMS' }}
+          </Button>
+        </div>
+      </header>
 
-        <button
-          v-if="serverMeta.mock"
-          type="button"
-          :disabled="togglingMockHms"
-          class="inline-flex items-center gap-1.5 rounded-full border border-violet-500/30 bg-violet-500/10 px-2.5 py-1 text-violet-300 transition-colors hover:bg-violet-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 disabled:opacity-50"
-          @click="toggleMockHmsAlert"
-        >
-          {{ telemetry.hms.length > 0 ? 'Clear Sample HMS' : 'Test Sample HMS' }}
-        </button>
-      </div>
-    </header>
+      <HmsBanner :alerts="telemetry.hms" />
 
-    <HmsBanner :alerts="telemetry.hms" />
+      <CameraFeed
+        :chamber-light-on="telemetry.chamberLightOn"
+        :printer-connected="telemetry.connected && wsConnected"
+        :read-only="serverMeta.readOnly"
+      />
 
-    <CameraFeed
-      :chamber-light-on="telemetry.chamberLightOn"
-      :printer-connected="telemetry.connected && wsConnected"
-      :read-only="serverMeta.readOnly"
-    />
-
-    <Card class="space-y-3">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
-          <p class="text-[11px] uppercase tracking-wider text-zinc-500">
+      <Card>
+        <CardHeader>
+          <CardDescription class="text-[11px] uppercase tracking-wider">
             Print Status
-          </p>
-          <h2
-            class="truncate text-sm font-semibold text-zinc-100"
+          </CardDescription>
+          <CardTitle
+            class="truncate text-sm font-semibold"
             :title="telemetry.jobName || 'No active job'"
           >
             {{ telemetry.jobName || 'No active job' }}
-          </h2>
-        </div>
-        <Badge
-          variant="secondary"
-          class="shrink-0 rounded-md px-2 py-1"
-        >
-          {{ telemetry.stageLabel }}
-        </Badge>
-      </div>
+          </CardTitle>
+          <CardAction>
+            <Badge
+              variant="secondary"
+              class="shrink-0 rounded-md px-2 py-1"
+            >
+              {{ telemetry.stageLabel }}
+            </Badge>
+          </CardAction>
+        </CardHeader>
 
-      <div class="space-y-1.5">
-        <div class="flex items-center justify-between text-xs">
-          <span class="text-zinc-400">Progress</span>
-          <span class="font-semibold tabular-nums text-zinc-100">{{ clampedProgress }}%</span>
-        </div>
-        <Progress
-          :model-value="clampedProgress"
-          aria-label="Print progress"
-          :indicator-class="progressBarClass"
-        />
-      </div>
-
-      <div class="grid grid-cols-2 gap-3 border-t border-zinc-800/80 pt-3 text-xs">
-        <div class="flex items-center gap-2">
-          <Clock class="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-          <div class="min-w-0">
-            <p class="text-[11px] text-zinc-500">
-              ETA
-            </p>
-            <p class="font-medium tabular-nums text-zinc-200">
-              {{ formattedEta }}
-            </p>
+        <CardContent class="space-y-3">
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-muted-foreground">Progress</span>
+              <span class="font-semibold tabular-nums text-foreground">{{ clampedProgress }}%</span>
+            </div>
+            <Progress
+              :model-value="clampedProgress"
+              aria-label="Print progress"
+              class="h-2"
+              :class="progressBarClass"
+            />
           </div>
-        </div>
-        <div class="flex items-center gap-2">
-          <Layers class="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-          <div class="min-w-0">
-            <p class="text-[11px] text-zinc-500">
-              Layer
-            </p>
-            <p class="font-medium tabular-nums text-zinc-200">
-              {{ layerSummary }}
-            </p>
+
+          <Separator />
+
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="flex items-center gap-2">
+              <Clock class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <div class="min-w-0">
+                <p class="text-[11px] text-muted-foreground">
+                  ETA
+                </p>
+                <p class="font-medium tabular-nums text-foreground">
+                  {{ formattedEta }}
+                </p>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <Layers class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <div class="min-w-0">
+                <p class="text-[11px] text-muted-foreground">
+                  Layer
+                </p>
+                <p class="font-medium tabular-nums text-foreground">
+                  {{ layerSummary }}
+                </p>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
-    </Card>
+        </CardContent>
+      </Card>
 
-    <Card class="space-y-3">
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="flex items-center gap-1.5 text-sm font-semibold text-zinc-200">
-          <Thermometer class="h-4 w-4 text-zinc-400" />
-          <span>Temperatures</span>
-        </h2>
-        <span
-          v-if="nozzleSpec"
-          class="truncate text-[11px] text-zinc-400"
-        >
-          {{ nozzleSpec }}
-        </span>
-      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle class="flex items-center gap-1.5 text-sm font-semibold">
+            <Thermometer class="h-4 w-4 text-muted-foreground" />
+            <span>Temperatures</span>
+          </CardTitle>
+          <CardAction v-if="nozzleSpec">
+            <span class="truncate text-[11px] text-muted-foreground">
+              {{ nozzleSpec }}
+            </span>
+          </CardAction>
+        </CardHeader>
 
-      <div class="grid grid-cols-3 gap-2.5 text-center">
-        <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-          <p class="flex items-center justify-center gap-1 text-xs text-zinc-400">
-            <Flame class="h-3 w-3 text-orange-400" />
-            <span>Nozzle</span>
-          </p>
-          <p class="mt-1 text-base font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.nozzleTemp.toFixed(1) }}°C
-          </p>
-          <p class="text-[11px] tabular-nums text-zinc-500">
-            Target {{ telemetry.nozzleTargetTemp }}°C
-          </p>
-        </div>
+        <CardContent>
+          <div class="grid grid-cols-3 gap-2.5 text-center">
+            <div class="rounded-lg border border-border/80 bg-muted/40 p-2.5">
+              <p class="flex items-center justify-center gap-1 text-xs text-muted-foreground">
+                <Flame class="h-3 w-3 text-orange-400" />
+                <span>Nozzle</span>
+              </p>
+              <p class="mt-1 text-base font-semibold tabular-nums text-foreground">
+                {{ telemetry.nozzleTemp.toFixed(1) }}°C
+              </p>
+              <p class="text-[11px] tabular-nums text-muted-foreground">
+                Target {{ telemetry.nozzleTargetTemp }}°C
+              </p>
+            </div>
 
-        <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-          <p class="text-xs text-zinc-400">
-            Heatbed
-          </p>
-          <p class="mt-1 text-base font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.bedTemp.toFixed(1) }}°C
-          </p>
-          <p class="text-[11px] tabular-nums text-zinc-500">
-            Target {{ telemetry.bedTargetTemp }}°C
-          </p>
-        </div>
+            <div class="rounded-lg border border-border/80 bg-muted/40 p-2.5">
+              <p class="text-xs text-muted-foreground">
+                Heatbed
+              </p>
+              <p class="mt-1 text-base font-semibold tabular-nums text-foreground">
+                {{ telemetry.bedTemp.toFixed(1) }}°C
+              </p>
+              <p class="text-[11px] tabular-nums text-muted-foreground">
+                Target {{ telemetry.bedTargetTemp }}°C
+              </p>
+            </div>
 
-        <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-2.5">
-          <p class="text-xs text-zinc-400">
-            Chamber
-          </p>
-          <p class="mt-1 text-base font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.chamberTemp.toFixed(1) }}°C
-          </p>
-          <p class="text-[11px] text-zinc-500">
-            Enclosure
-          </p>
-        </div>
-      </div>
-    </Card>
+            <div class="rounded-lg border border-border/80 bg-muted/40 p-2.5">
+              <p class="text-xs text-muted-foreground">
+                Chamber
+              </p>
+              <p class="mt-1 text-base font-semibold tabular-nums text-foreground">
+                {{ telemetry.chamberTemp.toFixed(1) }}°C
+              </p>
+              <p class="text-[11px] text-muted-foreground">
+                Enclosure
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
-    <Card class="p-3">
-      <div
-        class="grid gap-2 text-center"
-        :class="telemetry.wifiSignal ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'"
-      >
-        <div class="rounded-lg border border-zinc-800/70 bg-zinc-950/50 px-2 py-2">
-          <p class="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-            <Fan class="h-3 w-3 text-sky-400" />
-            <span>Cooling</span>
-          </p>
-          <p class="mt-0.5 text-sm font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.coolingFanSpeed }}%
-          </p>
-        </div>
+      <Card size="sm">
+        <CardContent>
+          <div
+            class="grid gap-2 text-center"
+            :class="telemetry.wifiSignal ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'"
+          >
+            <div class="rounded-lg border border-border/70 bg-muted/35 px-2 py-2">
+              <p class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
+                <Fan class="h-3 w-3 text-sky-400" />
+                <span>Cooling</span>
+              </p>
+              <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
+                {{ telemetry.coolingFanSpeed }}%
+              </p>
+            </div>
 
-        <div class="rounded-lg border border-zinc-800/70 bg-zinc-950/50 px-2 py-2">
-          <p class="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-            <Fan class="h-3 w-3 text-zinc-400" />
-            <span>Aux</span>
-          </p>
-          <p class="mt-0.5 text-sm font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.auxFanSpeed }}%
-          </p>
-        </div>
+            <div class="rounded-lg border border-border/70 bg-muted/35 px-2 py-2">
+              <p class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
+                <Fan class="h-3 w-3 text-muted-foreground" />
+                <span>Aux</span>
+              </p>
+              <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
+                {{ telemetry.auxFanSpeed }}%
+              </p>
+            </div>
 
-        <div class="rounded-lg border border-zinc-800/70 bg-zinc-950/50 px-2 py-2">
-          <p class="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-            <Fan class="h-3 w-3 text-zinc-400" />
-            <span>Chamber</span>
-          </p>
-          <p class="mt-0.5 text-sm font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.chamberFanSpeed }}%
-          </p>
-        </div>
+            <div class="rounded-lg border border-border/70 bg-muted/35 px-2 py-2">
+              <p class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
+                <Fan class="h-3 w-3 text-muted-foreground" />
+                <span>Chamber</span>
+              </p>
+              <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
+                {{ telemetry.chamberFanSpeed }}%
+              </p>
+            </div>
 
-        <div
-          v-if="telemetry.wifiSignal"
-          class="rounded-lg border border-zinc-800/70 bg-zinc-950/50 px-2 py-2"
-        >
-          <p class="flex items-center justify-center gap-1 text-[11px] text-zinc-400">
-            <Wifi class="h-3 w-3 text-emerald-400" />
-            <span>Wi-Fi</span>
-          </p>
-          <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-zinc-100">
-            {{ telemetry.wifiSignal }}
-          </p>
-        </div>
-      </div>
-    </Card>
+            <div
+              v-if="telemetry.wifiSignal"
+              class="rounded-lg border border-border/70 bg-muted/35 px-2 py-2"
+            >
+              <p class="flex items-center justify-center gap-1 text-[11px] text-muted-foreground">
+                <Wifi class="h-3 w-3 text-emerald-400" />
+                <span>Wi-Fi</span>
+              </p>
+              <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-foreground">
+                {{ telemetry.wifiSignal }}
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
-    <ControlDrawer
-      :telemetry="telemetry"
-      :printer-connected="telemetry.connected && wsConnected"
-      :read-only="serverMeta.readOnly"
-    />
-    <AmsStatus
-      :units="telemetry.ams"
-      :active-tray-id="telemetry.activeTrayId"
-      :external-spool="telemetry.externalSpool"
-    />
-    <SlicerDrawer
-      :gcode-state="telemetry.gcodeState"
-      :printer-connected="telemetry.connected && wsConnected"
-      :read-only="serverMeta.readOnly"
-      :has-ams="telemetry.ams.length > 0"
-      :nozzle-diameter="telemetry.nozzleDiameter"
-      :storage="telemetry.storage"
-      @uploaded="fileBrowserRef?.refresh()"
-    />
-    <FileBrowser
-      ref="fileBrowserRef"
-      :gcode-state="telemetry.gcodeState"
-      :printer-connected="telemetry.connected && wsConnected"
-      :read-only="serverMeta.readOnly"
-      :has-ams="telemetry.ams.length > 0"
-      :storage="telemetry.storage"
-    />
-  </main>
+      <ControlDrawer
+        :telemetry="telemetry"
+        :printer-connected="telemetry.connected && wsConnected"
+        :read-only="serverMeta.readOnly"
+      />
+      <AmsStatus
+        :units="telemetry.ams"
+        :active-tray-id="telemetry.activeTrayId"
+        :external-spool="telemetry.externalSpool"
+      />
+      <SlicerDrawer
+        :gcode-state="telemetry.gcodeState"
+        :printer-connected="telemetry.connected && wsConnected"
+        :read-only="serverMeta.readOnly"
+        :has-ams="telemetry.ams.length > 0"
+        :nozzle-diameter="telemetry.nozzleDiameter"
+        :storage="telemetry.storage"
+        @uploaded="fileBrowserRef?.refresh()"
+      />
+      <FileBrowser
+        ref="fileBrowserRef"
+        :gcode-state="telemetry.gcodeState"
+        :printer-connected="telemetry.connected && wsConnected"
+        :read-only="serverMeta.readOnly"
+        :has-ams="telemetry.ams.length > 0"
+        :storage="telemetry.storage"
+      />
+    </main>
+  </TooltipProvider>
 </template>
