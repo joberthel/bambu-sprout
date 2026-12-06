@@ -25,9 +25,19 @@ describe('mockBambuBridge', () => {
     expect(state.nozzleDiameter).toBe('0.4')
     expect(state.wifiSignal).toBe('-52dBm')
     expect(state.ams).toHaveLength(1)
-    expect(state.ams[0]?.humidity).toBe('2')
-    expect(state.ams[0]?.temp).toBe('23.1')
+    expect(state.ams[0]?.humidity).toBe(2)
+    expect(state.ams[0]?.humidityRaw).toBe(36)
+    expect(state.ams[0]?.temp).toBe(23.1)
+    expect(state.ams[0]?.dryTimeMinutes).toBe(0)
     expect(state.ams[0]?.trays).toHaveLength(4)
+    expect(state.ams[0]?.trays[0]?.traySubBrands).toBe('PLA Basic')
+    expect(state.ams[0]?.trays[3]?.cols).toEqual(['FF6A13FF', '7C3AEDFF'])
+    expect(state.activeTrayId).toBe('0')
+    expect(state.externalSpool).toMatchObject({
+      id: '254',
+      trayType: 'TPU',
+      traySubBrands: 'TPU 95A HF',
+    })
 
     state.nozzleTemp = 999
     expect(bridge.getState().nozzleTemp).toBe(220)
@@ -188,8 +198,10 @@ describe('mockBambuBridge', () => {
     const customAms = [
       {
         id: '0',
-        humidity: '3',
-        temp: '24.0',
+        humidity: 3,
+        humidityRaw: 29,
+        temp: 24.0,
+        dryTimeMinutes: 0,
         trays: [
           {
             id: '0',
@@ -215,9 +227,9 @@ describe('mockBambuBridge', () => {
         },
       })
 
-      customAms[0]!.humidity = '9'
-      expect(bridge.getState().ams[0]?.humidity).toBe('3')
-      customAms[0]!.humidity = '3'
+      customAms[0]!.humidity = 5
+      expect(bridge.getState().ams[0]?.humidity).toBe(3)
+      customAms[0]!.humidity = 3
 
       bridge.connect()
       vi.advanceTimersByTime(2999)

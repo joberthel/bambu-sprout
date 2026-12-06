@@ -506,4 +506,353 @@ describe('bambuBridge', () => {
     }))
     expect(bridge.getState().hms).toEqual([])
   })
+
+  it('parses full P2S AMS 2 Pro telemetry, active tray states, and external spool from vir_slot and vt_tray', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2SAMS1', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    expect(bridge.getState().activeTrayId).toBeNull()
+    expect(bridge.getState().externalSpool).toBeNull()
+
+    // Full P2S AMS 2 Pro report with drying, multi-color cols, RFID + non-RFID trays, and vir_slot
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: {
+          tray_now: '0',
+          ams: [
+            {
+              id: '0',
+              humidity: '2',
+              humidity_raw: '36',
+              temp: '23.1',
+              dry_time: 135,
+              tray: [
+                {
+                  id: '0',
+                  tray_type: 'PLA',
+                  tray_sub_brands: 'PLA Basic',
+                  tray_color: '00AE42FF',
+                  cols: ['00AE42FF'],
+                  remain: 84,
+                  nozzle_temp_min: '190',
+                  nozzle_temp_max: '230',
+                  drying_temp: '55',
+                  drying_time: '8',
+                },
+                {
+                  id: '1',
+                  tray_type: 'PLA',
+                  tray_sub_brands: 'PLA Silk Dual',
+                  tray_color: 'FF6A13FF',
+                  cols: ['FF6A13FF', '', null, 123, '7C3AEDFF'],
+                  remain: -1,
+                  nozzle_temp_min: 200,
+                  nozzle_temp_max: 230,
+                  drying_temp: 55,
+                  drying_time: 8,
+                },
+                {
+                  id: 2,
+                  tray_type: 'PETG',
+                  tray_sub_brands: 'PETG HF',
+                  tray_color: '161616FF',
+                  remain: 120,
+                  nozzle_temp_min: '230',
+                  nozzle_temp_max: '260',
+                },
+                {
+                  id: '3',
+                  tray_type: '',
+                  tray_color: '',
+                  remain: '-1',
+                },
+              ],
+            },
+          ],
+        },
+        vir_slot: [
+          null,
+          'invalid-entry',
+          {
+            id: '255',
+            tray_type: 'ABS',
+          },
+          {
+            id: '254',
+            tray_type: 'TPU',
+            tray_sub_brands: 'TPU 95A HF',
+            tray_color: '161616FF',
+            cols: ['161616FF'],
+            remain: -1,
+            nozzle_temp_min: '220',
+            nozzle_temp_max: '240',
+            drying_temp: '70',
+            drying_time: '8',
+          },
+        ],
+      },
+    }))
+
+    let state = bridge.getState()
+    expect(state.activeTrayId).toBe('0')
+    expect(state.ams).toEqual([
+      {
+        id: '0',
+        humidity: 2,
+        humidityRaw: 36,
+        temp: 23.1,
+        dryTimeMinutes: 135,
+        trays: [
+          {
+            id: '0',
+            trayType: 'PLA',
+            traySubBrands: 'PLA Basic',
+            trayColor: '00AE42FF',
+            cols: ['00AE42FF'],
+            remain: 84,
+            nozzleTempMin: 190,
+            nozzleTempMax: 230,
+            dryingTemp: 55,
+            dryingTime: 8,
+          },
+          {
+            id: '1',
+            trayType: 'PLA',
+            traySubBrands: 'PLA Silk Dual',
+            trayColor: 'FF6A13FF',
+            cols: ['FF6A13FF', '7C3AEDFF'],
+            nozzleTempMin: 200,
+            nozzleTempMax: 230,
+            dryingTemp: 55,
+            dryingTime: 8,
+          },
+          {
+            id: '2',
+            trayType: 'PETG',
+            traySubBrands: 'PETG HF',
+            trayColor: '161616FF',
+            remain: 100,
+            nozzleTempMin: 230,
+            nozzleTempMax: 260,
+          },
+          {
+            id: '3',
+          },
+        ],
+      },
+    ])
+    expect(state.externalSpool).toEqual({
+      id: '254',
+      trayType: 'TPU',
+      traySubBrands: 'TPU 95A HF',
+      trayColor: '161616FF',
+      cols: ['161616FF'],
+      nozzleTempMin: 220,
+      nozzleTempMax: 240,
+      dryingTemp: 70,
+      dryingTime: 8,
+    })
+
+    // tray_now '254' maps to 'external' and partial report preserves externalSpool & AMS units
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: {
+          tray_now: '254',
+        },
+      },
+    }))
+    state = bridge.getState()
+    expect(state.activeTrayId).toBe('external')
+    expect(state.ams).toHaveLength(1)
+    expect(state.externalSpool?.trayType).toBe('TPU')
+
+    // tray_now '255' clears activeTrayId to null; numeric tray_now '4' maps to '4'
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: { tray_now: '255' },
+      },
+    }))
+    expect(bridge.getState().activeTrayId).toBeNull()
+
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: { tray_now: 4 },
+      },
+    }))
+    expect(bridge.getState().activeTrayId).toBe('4')
+
+    // Invalid tray_now values preserve previous activeTrayId
+    for (const invalidTray of ['not-a-number', 1.5, -1, 16, 999]) {
+      bridge.handleReportMessage(JSON.stringify({
+        print: {
+          ams: { tray_now: invalidTray },
+        },
+      }))
+      expect(bridge.getState().activeTrayId).toBe('4')
+    }
+
+    // vir_slot without id '254' picks first populated slot
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vir_slot: [
+          { id: '0', tray_type: '' },
+          {
+            id: '1',
+            tray_type: 'ASA',
+            tray_color: '336699FF',
+            remain: 0,
+          },
+        ],
+      },
+    }))
+    expect(bridge.getState().externalSpool).toEqual({
+      id: '1',
+      trayType: 'ASA',
+      trayColor: '336699FF',
+      remain: 0,
+    })
+
+    // Empty vir_slot falls back to vt_tray when present
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vir_slot: [
+          { id: '254', tray_type: '' },
+        ],
+        vt_tray: {
+          tray_type: 'PLA',
+          tray_sub_brands: 'PLA Matte',
+          tray_color: 'FFFFFFFF',
+          remain: -1,
+        },
+      },
+    }))
+    expect(bridge.getState().externalSpool).toEqual({
+      id: '254',
+      trayType: 'PLA',
+      traySubBrands: 'PLA Matte',
+      trayColor: 'FFFFFFFF',
+    })
+
+    // Unloaded vir_slot without vt_tray clears externalSpool to null
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vir_slot: [
+          { id: '254', tray_type: '' },
+        ],
+      },
+    }))
+    expect(bridge.getState().externalSpool).toBeNull()
+
+    // Direct vt_tray without vir_slot populates externalSpool and empty vt_tray clears it
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vt_tray: {
+          id: '254',
+          tray_type: 'PETG',
+          tray_color: '0055FFFF',
+        },
+      },
+    }))
+    expect(bridge.getState().externalSpool).toEqual({
+      id: '254',
+      trayType: 'PETG',
+      trayColor: '0055FFFF',
+    })
+
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vt_tray: {
+          id: '254',
+          tray_type: '',
+        },
+      },
+    }))
+    expect(bridge.getState().externalSpool).toBeNull()
+  })
+
+  it('hardens AMS 2 Pro and external spool parsing against malformed entries and out-of-range values', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2SAMS2', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    // Seed an external spool first to verify malformed vir_slot does not clobber it
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        vir_slot: [
+          { id: '254', tray_type: 'PLA' },
+        ],
+      },
+    }))
+    expect(bridge.getState().externalSpool?.trayType).toBe('PLA')
+
+    expect(() => bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: {
+          ams: [
+            null,
+            'bad-unit',
+            [],
+            { id: '   ' },
+            {
+              id: 0,
+              humidity: '0',
+              humidity_raw: 150,
+              temp: 'not-a-temp',
+              dry_time: -20,
+              tray: [
+                null,
+                'bad-tray',
+                {},
+                { id: '' },
+                {
+                  id: '0',
+                  tray_type: 'PLA',
+                  cols: ['', null],
+                  remain: -5,
+                  nozzle_temp_min: -10,
+                  nozzle_temp_max: 'bad',
+                  drying_temp: -1,
+                  drying_time: 'nan',
+                },
+              ],
+            },
+            {
+              id: '1',
+              humidity: 6,
+              humidity_raw: -5,
+              temp: 25.5,
+              dry_time: 0,
+              tray: [],
+            },
+          ],
+        },
+        vir_slot: 'not-an-array',
+      },
+    }))).not.toThrow()
+
+    const state = bridge.getState()
+    expect(state.ams).toEqual([
+      {
+        id: '0',
+        trays: [
+          {
+            id: '0',
+            trayType: 'PLA',
+          },
+        ],
+      },
+      {
+        id: '1',
+        temp: 25.5,
+        dryTimeMinutes: 0,
+        trays: [],
+      },
+    ])
+    expect(state.externalSpool?.trayType).toBe('PLA')
+  })
 })
