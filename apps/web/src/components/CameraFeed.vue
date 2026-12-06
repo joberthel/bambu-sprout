@@ -18,37 +18,50 @@ const props = withDefaults(defineProps<{
 })
 
 const STALL_RECOVERY_MS = 6_000
+const LOAD_WATCHDOG_MS = 12_000
+const ENDED_BACKOFF_BASE_MS = 1_000
+const MAX_ENDED_RETRIES = 4
 const LIGHT_ERROR_DISMISS_MS = 3_500
 
+const initiallyVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
 const initialStamp = Date.now()
 const containerRef = ref<HTMLElement | null>(null)
 const videoRef = ref<HTMLVideoElement | null>(null)
 
-const playbackState = ref<PlaybackState>('loading')
+const playbackState = ref<PlaybackState>(initiallyVisible ? 'loading' : 'reconnecting')
 const streamKey = ref(0)
-const streamUrl = ref(`/api/camera/stream.mp4?t=${initialStamp}`)
+const streamUrl = ref<string | undefined>(
+  initiallyVisible
+    ? `/api/camera/stream.mp4?t=${initialStamp}`
+    : undefined,
+)
 const posterUrl = ref(`/api/camera/snapshot.jpg?t=${initialStamp}`)
 const isFullscreen = ref(false)
 const lightPending = ref(false)
 const lightError = ref<string | null>(null)
 
 let stallTimer: ReturnType<typeof setTimeout> | null = null
+let loadWatchdogTimer: ReturnType<typeof setTimeout> | null = null
+let endedRetryTimer: ReturnType<typeof setTimeout> | null = null
 let lightErrorTimer: ReturnType<typeof setTimeout> | null = null
 let lightAbortController: AbortController | null = null
+let consecutiveEndedCount = 0
 let disposed = false
 
 const lightDisabled = computed(() =>
   !props.printerConnected || props.readOnly || lightPending.value,
 )
 
+const fullscreenDisabled = computed(() =>
+  playbackState.value === 'error' && !isFullscreen.value,
+)
+
 const lightAriaLabel = computed(() => {
   if (props.readOnly)
-    return 'Chamber light disabled in read-only mode'
+    return 'Chamber light (read-only)'
   if (!props.printerConnected)
-    return 'Chamber light unavailable while printer is offline'
-  return props.chamberLightOn
-    ? 'Turn chamber light off'
-    : 'Turn chamber light on'
+    return 'Chamber light (printer offline)'
+  return 'Chamber light'
 })
 
 const statusBadgeLabel = computed(() => {
@@ -93,6 +106,26 @@ function clearStallTimer(): void {
   }
 }
 
+function clearLoadWatchdogTimer(): void {
+  if (loadWatchdogTimer !== null) {
+    clearTimeout(loadWatchdogTimer)
+    loadWatchdogTimer = null
+  }
+}
+
+function clearEndedRetryTimer(): void {
+  if (endedRetryTimer !== null) {
+    clearTimeout(endedRetryTimer)
+    endedRetryTimer = null
+  }
+}
+
+function clearTimers(): void {
+  clearStallTimer()
+  clearLoadWatchdogTimer()
+  clearEndedRetryTimer()
+}
+
 function clearLightErrorTimer(): void {
   if (lightErrorTimer !== null) {
     clearTimeout(lightErrorTimer)
@@ -109,20 +142,47 @@ function releaseActiveVideo(): void {
   video.load()
 }
 
+function startLoadWatchdog(): void {
+  clearLoadWatchdogTimer()
+  if (disposed || document.visibilityState !== 'visible')
+    return
+
+  loadWatchdogTimer = setTimeout(() => {
+    loadWatchdogTimer = null
+    if (disposed || document.visibilityState !== 'visible')
+      return
+    if (playbackState.value === 'loading' || playbackState.value === 'reconnecting') {
+      if (consecutiveEndedCount >= MAX_ENDED_RETRIES) {
+        clearTimers()
+        playbackState.value = 'error'
+        return
+      }
+      consecutiveEndedCount += 1
+      reloadStream('reconnecting')
+    }
+  }, LOAD_WATCHDOG_MS)
+}
+
 function reloadStream(nextState: 'loading' | 'reconnecting' = 'loading'): void {
   if (disposed)
     return
-  clearStallTimer()
+  clearTimers()
   releaseActiveVideo()
   playbackState.value = nextState
   const stamp = Date.now()
   posterUrl.value = `/api/camera/snapshot.jpg?t=${stamp}`
   streamUrl.value = `/api/camera/stream.mp4?t=${stamp}`
   streamKey.value += 1
+  startLoadWatchdog()
+}
+
+function handleManualReload(): void {
+  consecutiveEndedCount = 0
+  reloadStream('loading')
 }
 
 function scheduleStallRecovery(): void {
-  if (disposed || playbackState.value === 'error')
+  if (disposed || document.visibilityState !== 'visible' || playbackState.value === 'error')
     return
   if (playbackState.value === 'live')
     playbackState.value = 'reconnecting'
@@ -131,45 +191,87 @@ function scheduleStallRecovery(): void {
 
   stallTimer = setTimeout(() => {
     stallTimer = null
-    if (!disposed && playbackState.value !== 'live' && playbackState.value !== 'error')
+    if (!disposed && document.visibilityState === 'visible' && playbackState.value !== 'live' && playbackState.value !== 'error')
       reloadStream('reconnecting')
   }, STALL_RECOVERY_MS)
 }
 
-function handlePlaying(): void {
-  clearStallTimer()
+function handlePlaying(event: Event): void {
+  if (disposed || event.target !== videoRef.value)
+    return
+  clearTimers()
+  consecutiveEndedCount = 0
   playbackState.value = 'live'
 }
 
-function handleWaitingOrStalled(): void {
+function handleWaitingOrStalled(event: Event): void {
+  if (disposed || event.target !== videoRef.value)
+    return
   scheduleStallRecovery()
 }
 
-function handleEnded(): void {
-  if (disposed || playbackState.value === 'error')
+function handleEnded(event: Event): void {
+  if (disposed || event.target !== videoRef.value || document.visibilityState !== 'visible' || playbackState.value === 'error')
     return
-  reloadStream('reconnecting')
+  if (endedRetryTimer !== null)
+    return
+
+  clearTimers()
+  if (consecutiveEndedCount >= MAX_ENDED_RETRIES) {
+    playbackState.value = 'error'
+    return
+  }
+
+  const delayMs = ENDED_BACKOFF_BASE_MS * (2 ** consecutiveEndedCount)
+  consecutiveEndedCount += 1
+  playbackState.value = 'reconnecting'
+  endedRetryTimer = setTimeout(() => {
+    endedRetryTimer = null
+    if (!disposed && document.visibilityState === 'visible' && playbackState.value !== 'error')
+      reloadStream('reconnecting')
+  }, delayMs)
 }
 
-function handleError(): void {
-  clearStallTimer()
+function handleError(event: Event): void {
+  if (disposed || event.target !== videoRef.value || !streamUrl.value)
+    return
+  clearTimers()
   playbackState.value = 'error'
 }
 
-function handleVisibilityChange(): void {
-  if (disposed || document.visibilityState !== 'visible')
+function handleWebkitEndFullscreen(event: Event): void {
+  if (disposed || event.target !== videoRef.value)
     return
-  const nextState = playbackState.value === 'live'
-    ? 'reconnecting'
-    : 'loading'
-  reloadStream(nextState)
+  void videoRef.value?.play().catch(() => {
+    if (!disposed && document.visibilityState === 'visible')
+      reloadStream('reconnecting')
+  })
+}
+
+function handleVisibilityChange(): void {
+  if (disposed)
+    return
+  if (document.visibilityState === 'hidden') {
+    clearTimers()
+    releaseActiveVideo()
+    streamUrl.value = undefined
+    playbackState.value = 'reconnecting'
+    return
+  }
+  if (document.visibilityState === 'visible') {
+    consecutiveEndedCount = 0
+    reloadStream('reconnecting')
+  }
 }
 
 function handleFullscreenChange(): void {
-  isFullscreen.value = Boolean(document.fullscreenElement)
+  isFullscreen.value = containerRef.value !== null && document.fullscreenElement === containerRef.value
 }
 
 async function toggleFullscreen(): Promise<void> {
+  if (fullscreenDisabled.value)
+    return
+
   try {
     if (document.fullscreenElement) {
       if (typeof document.exitFullscreen === 'function')
@@ -243,11 +345,13 @@ onMounted(() => {
   document.addEventListener('visibilitychange', handleVisibilityChange)
   document.addEventListener('fullscreenchange', handleFullscreenChange)
   handleFullscreenChange()
+  if (document.visibilityState === 'visible')
+    startLoadWatchdog()
 })
 
 onBeforeUnmount(() => {
   disposed = true
-  clearStallTimer()
+  clearTimers()
   clearLightErrorTimer()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   document.removeEventListener('fullscreenchange', handleFullscreenChange)
@@ -279,6 +383,7 @@ onBeforeUnmount(() => {
         @stalled="handleWaitingOrStalled"
         @ended="handleEnded"
         @error="handleError"
+        @webkitendfullscreen="handleWebkitEndFullscreen"
       />
 
       <div
@@ -298,8 +403,8 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
-          class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 active:scale-[0.98]"
-          @click="reloadStream('loading')"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-[0.98]"
+          @click="handleManualReload"
         >
           <RefreshCw class="h-3.5 w-3.5" />
           <span>Retry stream</span>
@@ -323,7 +428,7 @@ onBeforeUnmount(() => {
           :aria-label="lightAriaLabel"
           :aria-pressed="chamberLightOn"
           :title="lightAriaLabel"
-          class="flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition"
+          class="flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           :class="[
             chamberLightOn
               ? 'border-amber-400/50 bg-amber-500/25 text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
@@ -339,8 +444,8 @@ onBeforeUnmount(() => {
           type="button"
           aria-label="Reload camera stream"
           title="Reload camera stream"
-          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 active:scale-95"
-          @click="reloadStream('loading')"
+          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60 active:scale-95"
+          @click="handleManualReload"
         >
           <RefreshCw
             class="h-4 w-4"
@@ -350,9 +455,11 @@ onBeforeUnmount(() => {
 
         <button
           type="button"
+          :disabled="fullscreenDisabled"
           :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
           :title="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
-          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 active:scale-95"
+          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          :class="fullscreenDisabled ? 'cursor-not-allowed opacity-45' : 'hover:bg-zinc-900/90 active:scale-95'"
           @click="toggleFullscreen"
         >
           <Minimize2
