@@ -13,12 +13,15 @@ describe('hms', () => {
     expect(formatHmsId({ attr: 0x0C000300, code: 0x00020002 })).toBe('0C00-0300-0002-0002')
   })
 
-  it('builds Bambu Wiki troubleshooting URLs using underscored HMS codes', () => {
+  it('builds Bambu Wiki troubleshooting URLs using underscored and encoded HMS codes', () => {
     expect(buildHmsWikiUrl('0300-0100-0001-0001')).toBe(
       'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0300_0100_0001_0001',
     )
     expect(buildHmsWikiUrl(' 0c00-0300-0002-0002 ')).toBe(
       'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0C00_0300_0002_0002',
+    )
+    expect(buildHmsWikiUrl('0300-0100/../../evil?x=1#y')).toBe(
+      'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0300_0100%2F..%2F..%2FEVIL%3FX%3D1%23Y',
     )
   })
 
@@ -217,7 +220,7 @@ describe('hms', () => {
         id: '0100-0001-0001-0009',
         attr: 0x01000001,
         code: 0x00010009,
-        severity: 'info',
+        severity: 'fatal',
         message: 'Unknown HMS alert (0100-0001-0001-0009)',
         wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0100_0001_0001_0009',
       },
@@ -225,7 +228,7 @@ describe('hms', () => {
         id: '0100-0002-0002-0009',
         attr: 0x01000002,
         code: 0x00020009,
-        severity: 'warning',
+        severity: 'error',
         message: 'Unknown HMS alert (0100-0002-0002-0009)',
         wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0100_0002_0002_0009',
       },
@@ -233,7 +236,7 @@ describe('hms', () => {
         id: '0100-0003-0003-0009',
         attr: 0x01000003,
         code: 0x00030009,
-        severity: 'error',
+        severity: 'warning',
         message: 'Unknown HMS alert (0100-0003-0003-0009)',
         wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0100_0003_0003_0009',
       },
@@ -241,23 +244,23 @@ describe('hms', () => {
         id: '0100-0004-0004-0009',
         attr: 0x01000004,
         code: 0x00040009,
-        severity: 'fatal',
+        severity: 'info',
         message: 'Unknown HMS alert (0100-0004-0004-0009)',
         wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0100_0004_0004_0009',
       },
     ])
   })
 
-  it('infers severity levels from upper code bytes', () => {
+  it('infers severity levels from upper code bytes following Bambu HMS protocol', () => {
     expect(inferHmsSeverity(0x00000000)).toBe('info')
-    expect(inferHmsSeverity(0x00010000)).toBe('info')
-    expect(inferHmsSeverity(0x00020000)).toBe('warning')
-    expect(inferHmsSeverity(0x00030000)).toBe('error')
-    expect(inferHmsSeverity(0x00040000)).toBe('fatal')
-    expect(inferHmsSeverity(0x00050000)).toBe('fatal')
+    expect(inferHmsSeverity(0x00010000)).toBe('fatal')
+    expect(inferHmsSeverity(0x00020000)).toBe('error')
+    expect(inferHmsSeverity(0x00030000)).toBe('warning')
+    expect(inferHmsSeverity(0x00040000)).toBe('info')
+    expect(inferHmsSeverity(0x00050000)).toBe('info')
   })
 
-  it('safely filters malformed or non-finite HMS entries without throwing', () => {
+  it('safely filters malformed, non-integer, or out-of-range uint32 HMS entries without throwing', () => {
     const resolved = resolveHmsEntries([
       null,
       undefined,
@@ -272,6 +275,12 @@ describe('hms', () => {
       { attr: Number.NaN, code: 0x00010001 },
       { attr: 0x03000100, code: Number.POSITIVE_INFINITY },
       { attr: Number.NEGATIVE_INFINITY, code: 0x00010001 },
+      { attr: -1, code: 0x00010001 },
+      { attr: 0x03000100, code: -1 },
+      { attr: 1.5, code: 0x00010001 },
+      { attr: 0x03000100, code: 2.25 },
+      { attr: 0x100000000, code: 0x00010001 },
+      { attr: 0x03000100, code: 0x100000000 },
       { attr: 0x07002000, code: 0x00020001 },
     ])
 

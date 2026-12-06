@@ -218,7 +218,7 @@ function toHexGroup(value: number): [string, string] {
 
 export function buildHmsWikiUrl(id: string): string {
   const normalized = id.trim().toUpperCase().replaceAll('-', '_')
-  return `${HMS_WIKI_BASE_URL}/${normalized}`
+  return `${HMS_WIKI_BASE_URL}/${encodeURIComponent(normalized)}`
 }
 
 export function formatHmsId(entry: HmsRawEntry): string {
@@ -229,13 +229,20 @@ export function formatHmsId(entry: HmsRawEntry): string {
 
 export function inferHmsSeverity(code: number): HmsSeverity {
   const level = (code >>> 16) & 0xFFFF
-  if (level >= 4)
+  if (level === 1)
     return 'fatal'
-  if (level === 3)
-    return 'error'
   if (level === 2)
+    return 'error'
+  if (level === 3)
     return 'warning'
   return 'info'
+}
+
+function isValidUint32(value: unknown): value is number {
+  return typeof value === 'number'
+    && Number.isInteger(value)
+    && value >= 0
+    && value <= 0xFFFFFFFF
 }
 
 function isValidHmsRawEntry(entry: unknown): entry is HmsRawEntry {
@@ -243,10 +250,7 @@ function isValidHmsRawEntry(entry: unknown): entry is HmsRawEntry {
     return false
   if (!('attr' in entry) || !('code' in entry))
     return false
-  return typeof entry.attr === 'number'
-    && Number.isFinite(entry.attr)
-    && typeof entry.code === 'number'
-    && Number.isFinite(entry.code)
+  return isValidUint32(entry.attr) && isValidUint32(entry.code)
 }
 
 export function resolveHmsEntries(entries: readonly unknown[]): HmsResolvedEntry[] {

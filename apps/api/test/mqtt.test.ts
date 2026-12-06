@@ -497,5 +497,13 @@ describe('bambuBridge', () => {
         wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0300_0100_0001_0001',
       },
     ])
+
+    // Empty HMS array clears previously active HMS alerts
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        hms: [],
+      },
+    }))
+    expect(bridge.getState().hms).toEqual([])
   })
 })
