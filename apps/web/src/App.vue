@@ -145,7 +145,11 @@ const progressBarClass = computed(() => {
       </div>
     </header>
 
-    <CameraFeed />
+    <CameraFeed
+      :chamber-light-on="telemetry.chamberLightOn"
+      :printer-connected="telemetry.connected && wsConnected"
+      :read-only="serverMeta.readOnly"
+    />
 
     <Card class="space-y-3">
       <div class="flex items-start justify-between gap-3">

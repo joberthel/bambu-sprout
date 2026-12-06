@@ -1,40 +1,378 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { Lightbulb, Maximize2, Minimize2, RefreshCw, VideoOff } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Card from '@/components/ui/Card.vue'
 
-const streamError = ref(false)
-const streamUrl = ref('/api/camera/stream.mp4')
+type PlaybackState = 'loading' | 'live' | 'reconnecting' | 'error'
 
-function reloadStream(): void {
-  streamError.value = false
-  streamUrl.value = `/api/camera/stream.mp4?t=${Date.now()}`
+interface WebkitVideoElement extends HTMLVideoElement {
+  webkitEnterFullscreen?: () => void
 }
+
+const props = withDefaults(defineProps<{
+  chamberLightOn: boolean
+  printerConnected: boolean
+  readOnly?: boolean
+}>(), {
+  readOnly: false,
+})
+
+const STALL_RECOVERY_MS = 6_000
+const LIGHT_ERROR_DISMISS_MS = 3_500
+
+const initialStamp = Date.now()
+const containerRef = ref<HTMLElement | null>(null)
+const videoRef = ref<HTMLVideoElement | null>(null)
+
+const playbackState = ref<PlaybackState>('loading')
+const streamKey = ref(0)
+const streamUrl = ref(`/api/camera/stream.mp4?t=${initialStamp}`)
+const posterUrl = ref(`/api/camera/snapshot.jpg?t=${initialStamp}`)
+const isFullscreen = ref(false)
+const lightPending = ref(false)
+const lightError = ref<string | null>(null)
+
+let stallTimer: ReturnType<typeof setTimeout> | null = null
+let lightErrorTimer: ReturnType<typeof setTimeout> | null = null
+let lightAbortController: AbortController | null = null
+let disposed = false
+
+const lightDisabled = computed(() =>
+  !props.printerConnected || props.readOnly || lightPending.value,
+)
+
+const lightAriaLabel = computed(() => {
+  if (props.readOnly)
+    return 'Chamber light disabled in read-only mode'
+  if (!props.printerConnected)
+    return 'Chamber light unavailable while printer is offline'
+  return props.chamberLightOn
+    ? 'Turn chamber light off'
+    : 'Turn chamber light on'
+})
+
+const statusBadgeLabel = computed(() => {
+  switch (playbackState.value) {
+    case 'live':
+      return 'LIVE'
+    case 'reconnecting':
+      return 'Reconnecting...'
+    case 'error':
+      return 'Offline'
+    default:
+      return 'Connecting...'
+  }
+})
+
+const statusDotClass = computed(() => {
+  switch (playbackState.value) {
+    case 'live':
+      return 'bg-emerald-400'
+    case 'error':
+      return 'bg-rose-400'
+    default:
+      return 'animate-pulse bg-amber-400'
+  }
+})
+
+const statusTextClass = computed(() => {
+  switch (playbackState.value) {
+    case 'live':
+      return 'text-emerald-300 tracking-wide'
+    case 'error':
+      return 'text-rose-300'
+    default:
+      return 'text-amber-200'
+  }
+})
+
+function clearStallTimer(): void {
+  if (stallTimer !== null) {
+    clearTimeout(stallTimer)
+    stallTimer = null
+  }
+}
+
+function clearLightErrorTimer(): void {
+  if (lightErrorTimer !== null) {
+    clearTimeout(lightErrorTimer)
+    lightErrorTimer = null
+  }
+}
+
+function releaseActiveVideo(): void {
+  const video = videoRef.value
+  if (!video)
+    return
+  video.pause()
+  video.removeAttribute('src')
+  video.load()
+}
+
+function reloadStream(nextState: 'loading' | 'reconnecting' = 'loading'): void {
+  if (disposed)
+    return
+  clearStallTimer()
+  releaseActiveVideo()
+  playbackState.value = nextState
+  const stamp = Date.now()
+  posterUrl.value = `/api/camera/snapshot.jpg?t=${stamp}`
+  streamUrl.value = `/api/camera/stream.mp4?t=${stamp}`
+  streamKey.value += 1
+}
+
+function scheduleStallRecovery(): void {
+  if (disposed || playbackState.value === 'error')
+    return
+  if (playbackState.value === 'live')
+    playbackState.value = 'reconnecting'
+  if (stallTimer !== null)
+    return
+
+  stallTimer = setTimeout(() => {
+    stallTimer = null
+    if (!disposed && playbackState.value !== 'live' && playbackState.value !== 'error')
+      reloadStream('reconnecting')
+  }, STALL_RECOVERY_MS)
+}
+
+function handlePlaying(): void {
+  clearStallTimer()
+  playbackState.value = 'live'
+}
+
+function handleWaitingOrStalled(): void {
+  scheduleStallRecovery()
+}
+
+function handleEnded(): void {
+  if (disposed || playbackState.value === 'error')
+    return
+  reloadStream('reconnecting')
+}
+
+function handleError(): void {
+  clearStallTimer()
+  playbackState.value = 'error'
+}
+
+function handleVisibilityChange(): void {
+  if (disposed || document.visibilityState !== 'visible')
+    return
+  const nextState = playbackState.value === 'live'
+    ? 'reconnecting'
+    : 'loading'
+  reloadStream(nextState)
+}
+
+function handleFullscreenChange(): void {
+  isFullscreen.value = Boolean(document.fullscreenElement)
+}
+
+async function toggleFullscreen(): Promise<void> {
+  try {
+    if (document.fullscreenElement) {
+      if (typeof document.exitFullscreen === 'function')
+        await document.exitFullscreen()
+      return
+    }
+
+    const container = containerRef.value
+    if (container && typeof container.requestFullscreen === 'function') {
+      await container.requestFullscreen()
+      return
+    }
+
+    const video = videoRef.value as WebkitVideoElement | null
+    if (video && typeof video.webkitEnterFullscreen === 'function')
+      video.webkitEnterFullscreen()
+  }
+  catch {
+    // Ignore browser fullscreen rejection (e.g. unsupported device or policy)
+  }
+}
+
+function showLightError(message: string): void {
+  clearLightErrorTimer()
+  lightError.value = message
+  lightErrorTimer = setTimeout(() => {
+    lightErrorTimer = null
+    lightError.value = null
+  }, LIGHT_ERROR_DISMISS_MS)
+}
+
+async function toggleChamberLight(): Promise<void> {
+  if (lightDisabled.value)
+    return
+
+  lightPending.value = true
+  clearLightErrorTimer()
+  lightError.value = null
+
+  lightAbortController?.abort()
+  const controller = new AbortController()
+  lightAbortController = controller
+
+  const nextMode = props.chamberLightOn ? 'off' : 'on'
+  try {
+    const response = await fetch('/api/printer/light', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ mode: nextMode }),
+      signal: controller.signal,
+    })
+
+    if (!response.ok && !disposed)
+      showLightError('Unable to toggle chamber light')
+  }
+  catch {
+    if (!disposed && !controller.signal.aborted)
+      showLightError('Unable to reach printer')
+  }
+  finally {
+    if (lightAbortController === controller)
+      lightAbortController = null
+    if (!disposed)
+      lightPending.value = false
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  document.addEventListener('fullscreenchange', handleFullscreenChange)
+  handleFullscreenChange()
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  clearStallTimer()
+  clearLightErrorTimer()
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  lightAbortController?.abort()
+  lightAbortController = null
+  releaseActiveVideo()
+})
 </script>
 
 <template>
   <Card class="overflow-hidden p-0">
-    <div class="relative aspect-video w-full bg-black">
+    <div
+      ref="containerRef"
+      class="relative w-full bg-black"
+      :class="isFullscreen ? 'flex h-full items-center justify-center' : 'aspect-video'"
+    >
       <video
-        v-if="!streamError"
+        v-if="playbackState !== 'error'"
+        :key="streamKey"
+        ref="videoRef"
         :src="streamUrl"
+        :poster="posterUrl"
         autoplay
         muted
         playsinline
         class="h-full w-full object-contain"
-        @error="streamError = true"
+        @playing="handlePlaying"
+        @waiting="handleWaitingOrStalled"
+        @stalled="handleWaitingOrStalled"
+        @ended="handleEnded"
+        @error="handleError"
       />
+
       <div
         v-else
-        class="flex h-full w-full flex-col items-center justify-center gap-2 text-sm text-zinc-400"
+        class="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-center"
       >
-        <span>Camera stream unavailable</span>
+        <div class="flex h-10 w-10 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900/80 text-zinc-400">
+          <VideoOff class="h-5 w-5" />
+        </div>
+        <div class="space-y-1">
+          <p class="text-sm font-medium text-zinc-200">
+            Camera stream unavailable
+          </p>
+          <p class="max-w-xs text-xs leading-relaxed text-zinc-400">
+            Make sure go2rtc is running and no other viewer (such as Bambu Studio) is using the P2S camera stream.
+          </p>
+        </div>
         <button
           type="button"
-          class="rounded-md bg-zinc-800 px-3 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
-          @click="reloadStream"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 active:scale-[0.98]"
+          @click="reloadStream('loading')"
         >
-          Retry
+          <RefreshCw class="h-3.5 w-3.5" />
+          <span>Retry stream</span>
         </button>
+      </div>
+
+      <!-- Top-left stream state pill -->
+      <div class="pointer-events-none absolute top-2.5 left-2.5 flex items-center gap-1.5 rounded-full border border-white/10 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium backdrop-blur-sm">
+        <span
+          class="h-2 w-2 rounded-full"
+          :class="statusDotClass"
+        />
+        <span :class="statusTextClass">{{ statusBadgeLabel }}</span>
+      </div>
+
+      <!-- Top-right quick controls -->
+      <div class="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+        <button
+          type="button"
+          :disabled="lightDisabled"
+          :aria-label="lightAriaLabel"
+          :aria-pressed="chamberLightOn"
+          :title="lightAriaLabel"
+          class="flex h-9 w-9 items-center justify-center rounded-full border backdrop-blur-sm transition"
+          :class="[
+            chamberLightOn
+              ? 'border-amber-400/50 bg-amber-500/25 text-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+              : 'border-white/15 bg-zinc-950/70 text-zinc-200 hover:bg-zinc-900/90',
+            lightDisabled ? 'cursor-not-allowed opacity-45' : 'active:scale-95',
+          ]"
+          @click="toggleChamberLight"
+        >
+          <Lightbulb class="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          aria-label="Reload camera stream"
+          title="Reload camera stream"
+          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 active:scale-95"
+          @click="reloadStream('loading')"
+        >
+          <RefreshCw
+            class="h-4 w-4"
+            :class="playbackState === 'loading' || playbackState === 'reconnecting' ? 'animate-spin' : ''"
+          />
+        </button>
+
+        <button
+          type="button"
+          :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
+          :title="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
+          class="flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm transition hover:bg-zinc-900/90 active:scale-95"
+          @click="toggleFullscreen"
+        >
+          <Minimize2
+            v-if="isFullscreen"
+            class="h-4 w-4"
+          />
+          <Maximize2
+            v-else
+            class="h-4 w-4"
+          />
+        </button>
+      </div>
+
+      <!-- Subtle inline light feedback toast -->
+      <div
+        v-if="lightError"
+        role="status"
+        class="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md border border-rose-500/30 bg-zinc-950/85 px-2.5 py-1 text-[11px] font-medium text-rose-300 backdrop-blur-sm"
+      >
+        {{ lightError }}
       </div>
     </div>
   </Card>
