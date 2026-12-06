@@ -273,11 +273,37 @@ describe('mockBambuBridge', () => {
       expect.objectContaining({
         id: '0700-2000-0002-0001',
         severity: 'warning',
+        wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0700_2000_0002_0001',
       }),
     ])
     expect(listener).toHaveBeenCalledOnce()
 
     bridge.setHmsAlerts([])
+    expect(bridge.getState().hms).toEqual([])
+    expect(listener).toHaveBeenCalledTimes(2)
+  })
+
+  it('toggles realistic sample HMS alerts on and off via toggleSampleHmsAlert', () => {
+    const bridge = new MockBambuBridge()
+    const listener = vi.fn()
+    bridge.on('state', listener)
+
+    expect(bridge.getState().hms).toEqual([])
+
+    const activated = bridge.toggleSampleHmsAlert()
+    expect(activated).toBe(true)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    const activeAlerts = bridge.getState().hms
+    expect(activeAlerts.length).toBeGreaterThanOrEqual(1)
+    for (const alert of activeAlerts) {
+      expect(alert.id).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
+      expect(alert.message.length).toBeGreaterThan(5)
+      expect(alert.wikiUrl).toMatch(/^https:\/\/wiki\.bambulab\.com\/en\/x1\/troubleshooting\/hmscode\//)
+    }
+
+    const cleared = bridge.toggleSampleHmsAlert()
+    expect(cleared).toBe(false)
     expect(bridge.getState().hms).toEqual([])
     expect(listener).toHaveBeenCalledTimes(2)
   })

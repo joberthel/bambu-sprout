@@ -475,5 +475,27 @@ describe('bambuBridge', () => {
         trays: [],
       },
     ])
+
+    // Malformed HMS entries in an array are filtered out without throwing
+    expect(() => bridge.handleReportMessage(JSON.stringify({
+      print: {
+        hms: [
+          null,
+          'bad',
+          { attr: 'invalid', code: 1 },
+          { attr: 0x03000100, code: 0x00010001 },
+        ],
+      },
+    }))).not.toThrow()
+    expect(bridge.getState().hms).toEqual([
+      {
+        id: '0300-0100-0001-0001',
+        attr: 0x03000100,
+        code: 0x00010001,
+        severity: 'error',
+        message: 'Heatbed temperature sensor anomaly detected.',
+        wikiUrl: 'https://wiki.bambulab.com/en/x1/troubleshooting/hmscode/0300_0100_0001_0001',
+      },
+    ])
   })
 })

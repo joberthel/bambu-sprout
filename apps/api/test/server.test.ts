@@ -1137,6 +1137,65 @@ describe('buildServer', () => {
       await app.close()
     }
   })
+
+  it('exposes POST /api/mock/hms strictly in mock mode with MockBambuBridge and returns 404 in live mode', async () => {
+    // Active in mock mode with MockBambuBridge
+    const mockBridge = new MockBambuBridge()
+    const mockApp = await buildServer({
+      bridge: mockBridge,
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      mock: true,
+    })
+
+    const toggleOn = await mockApp.inject({ method: 'POST', url: '/api/mock/hms' })
+    expect(toggleOn.statusCode).toBe(200)
+    const onPayload = toggleOn.json() as { ok: boolean, active: boolean, hms: Array<{ id: string, wikiUrl: string }> }
+    expect(onPayload.ok).toBe(true)
+    expect(onPayload.active).toBe(true)
+    expect(onPayload.hms.length).toBeGreaterThanOrEqual(1)
+    expect(onPayload.hms[0]?.wikiUrl).toMatch(/^https:\/\/wiki\.bambulab\.com\/en\/x1\/troubleshooting\/hmscode\//)
+
+    const stateAfterOn = await mockApp.inject({ method: 'GET', url: '/api/printer/state' })
+    expect(stateAfterOn.json().hms).toEqual(onPayload.hms)
+
+    const toggleOff = await mockApp.inject({ method: 'POST', url: '/api/mock/hms' })
+    expect(toggleOff.statusCode).toBe(200)
+    expect(toggleOff.json()).toEqual({ ok: true, active: false, hms: [] })
+    await mockApp.close()
+
+    // Returns 404 when mock: false (even with MockBambuBridge or fake bridge)
+    const liveApp = await buildServer({
+      bridge: createFakeBridge(),
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      mock: false,
+    })
+    const liveRes = await liveApp.inject({ method: 'POST', url: '/api/mock/hms' })
+    expect(liveRes.statusCode).toBe(404)
+    await liveApp.close()
+
+    const liveWithMockBridgeApp = await buildServer({
+      bridge: new MockBambuBridge(),
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      mock: false,
+    })
+    const liveWithMockBridgeRes = await liveWithMockBridgeApp.inject({ method: 'POST', url: '/api/mock/hms' })
+    expect(liveWithMockBridgeRes.statusCode).toBe(404)
+    await liveWithMockBridgeApp.close()
+
+    // Returns 404 when mock: true but bridge is not a MockBambuBridge
+    const nonMockBridgeApp = await buildServer({
+      bridge: createFakeBridge(),
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      mock: true,
+    })
+    const nonMockBridgeRes = await nonMockBridgeApp.inject({ method: 'POST', url: '/api/mock/hms' })
+    expect(nonMockBridgeRes.statusCode).toBe(404)
+    await nonMockBridgeApp.close()
+  })
 })
 
 describe('createPrinterClients', () => {
