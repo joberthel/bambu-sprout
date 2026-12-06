@@ -21,6 +21,9 @@ apps/*/.env.local
 npm-debug.log*
 pnpm-debug.log*
 
+# Local planning & scratch files
+tasks/
+
 # Editor & OS
 .DS_Store
 .idea/
