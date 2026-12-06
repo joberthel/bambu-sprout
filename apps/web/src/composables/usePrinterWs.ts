@@ -38,6 +38,17 @@ export interface ServerMeta {
   mock: boolean
 }
 
+export interface StoragePoolState {
+  available: boolean
+  freeKb: number
+  totalKb: number
+}
+
+export interface PrinterStorageState {
+  internal: StoragePoolState
+  usb: StoragePoolState
+}
+
 export interface PrinterTelemetry {
   connected: boolean
   updatedAt: string | null
@@ -66,6 +77,7 @@ export interface PrinterTelemetry {
   ams: AmsUnitState[]
   activeTrayId: string | null
   externalSpool: AmsTrayState | null
+  storage: PrinterStorageState
 }
 
 interface WsStateMessage {
@@ -81,6 +93,19 @@ interface HealthResponse {
 
 const INITIAL_RECONNECT_DELAY_MS = 1000
 const MAX_RECONNECT_DELAY_MS = 15_000
+
+const initialStorage: PrinterStorageState = {
+  internal: {
+    available: false,
+    freeKb: 0,
+    totalKb: 0,
+  },
+  usb: {
+    available: false,
+    freeKb: 0,
+    totalKb: 0,
+  },
+}
 
 const initialTelemetry: PrinterTelemetry = {
   connected: false,
@@ -110,6 +135,41 @@ const initialTelemetry: PrinterTelemetry = {
   ams: [],
   activeTrayId: null,
   externalSpool: null,
+  storage: {
+    internal: { ...initialStorage.internal },
+    usb: { ...initialStorage.usb },
+  },
+}
+
+function normalizeStoragePool(raw: unknown): StoragePoolState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+    return { ...initialStorage.internal }
+  const record = raw as Partial<StoragePoolState>
+  const freeKb = typeof record.freeKb === 'number' && Number.isFinite(record.freeKb) && record.freeKb >= 0
+    ? record.freeKb
+    : 0
+  const totalKb = typeof record.totalKb === 'number' && Number.isFinite(record.totalKb) && record.totalKb >= 0
+    ? record.totalKb
+    : 0
+  return {
+    available: Boolean(record.available),
+    freeKb,
+    totalKb,
+  }
+}
+
+function normalizeStorage(raw: unknown): PrinterStorageState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      internal: { ...initialStorage.internal },
+      usb: { ...initialStorage.usb },
+    }
+  }
+  const record = raw as Partial<PrinterStorageState>
+  return {
+    internal: normalizeStoragePool(record.internal),
+    usb: normalizeStoragePool(record.usb),
+  }
 }
 
 export function usePrinterWs() {
@@ -222,6 +282,7 @@ export function usePrinterWs() {
             externalSpool: message.data.externalSpool && typeof message.data.externalSpool === 'object' && !Array.isArray(message.data.externalSpool)
               ? message.data.externalSpool
               : null,
+            storage: normalizeStorage(message.data.storage),
           }
         }
         applyMeta(message.meta)

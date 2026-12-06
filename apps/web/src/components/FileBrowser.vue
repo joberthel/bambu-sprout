@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ComponentPublicInstance } from 'vue'
 import type { TabItem } from '@/components/ui/Tabs.vue'
+import type { PrinterStorageState, StoragePoolState } from '@/composables/usePrinterWs'
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,9 +9,11 @@ import {
   FileBox,
   Film,
   Folder,
+  HardDrive,
   Play,
   RefreshCw,
   Search,
+  Usb,
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
@@ -20,16 +23,21 @@ import Card from '@/components/ui/Card.vue'
 import Drawer from '@/components/ui/Drawer.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 
-export interface SdCardFile {
+export type StorageSource = 'internal' | 'usb'
+
+export interface PrinterFile {
   name: string
   path: string
   size: number
   modifiedAt: string
+  storage: StorageSource
 }
 
+export type SdCardFile = PrinterFile
+
 interface FilesResponse {
-  prints?: SdCardFile[]
-  timelapses?: SdCardFile[]
+  prints?: PrinterFile[]
+  timelapses?: PrinterFile[]
   error?: unknown
 }
 
@@ -38,17 +46,23 @@ interface ApiErrorPayload {
 }
 
 type ActiveTab = 'prints' | 'timelapses'
+type StorageFilter = 'all' | StorageSource
 
 const props = withDefaults(defineProps<{
   gcodeState?: string
   printerConnected?: boolean
   readOnly?: boolean
   hasAms?: boolean
+  storage?: PrinterStorageState
 }>(), {
   gcodeState: 'UNKNOWN',
   printerConnected: false,
   readOnly: false,
   hasAms: false,
+  storage: () => ({
+    internal: { available: false, freeKb: 0, totalKb: 0 },
+    usb: { available: false, freeKb: 0, totalKb: 0 },
+  }),
 })
 
 const BUSY_OR_UNKNOWN_STATES = new Set([
@@ -65,16 +79,17 @@ const plateInputId = `${baseId}-plate`
 const plateErrorId = `${baseId}-plate-error`
 
 const activeTab = ref<ActiveTab>('prints')
+const storageFilter = ref<StorageFilter>('all')
 const searchQuery = ref('')
-const prints = ref<SdCardFile[]>([])
-const timelapses = ref<SdCardFile[]>([])
+const prints = ref<PrinterFile[]>([])
+const timelapses = ref<PrinterFile[]>([])
 const loading = ref(false)
 const loadError = ref<string | null>(null)
-const previewFilename = ref<string | null>(null)
+const previewKey = ref<string | null>(null)
 const previewVideoEl = ref<HTMLVideoElement | null>(null)
 
 // Remote print modal state
-const selectedPrintFile = ref<SdCardFile | null>(null)
+const selectedPrintFile = ref<PrinterFile | null>(null)
 const printDrawerOpen = ref(false)
 const plateNumber = ref<string | number>('1')
 const bedLeveling = ref(true)
@@ -94,6 +109,29 @@ const tabs = computed<TabItem[]>(() => [
   { value: 'prints', label: 'Prints', count: prints.value.length },
   { value: 'timelapses', label: 'Timelapses', count: timelapses.value.length },
 ])
+
+const activeFiles = computed(() =>
+  activeTab.value === 'prints'
+    ? prints.value
+    : timelapses.value,
+)
+
+const storageFilterOptions = computed<Array<{ value: StorageFilter, label: string, count: number }>>(() => {
+  const files = activeFiles.value
+  let internalCount = 0
+  let usbCount = 0
+  for (const file of files) {
+    if (file.storage === 'internal')
+      internalCount += 1
+    else
+      usbCount += 1
+  }
+  return [
+    { value: 'all', label: 'All', count: files.length },
+    { value: 'internal', label: 'Internal', count: internalCount },
+    { value: 'usb', label: 'USB', count: usbCount },
+  ]
+})
 
 const isPrinterBusyOrUnknown = computed(() =>
   BUSY_OR_UNKNOWN_STATES.has(props.gcodeState),
@@ -141,22 +179,30 @@ const plateValidationError = computed(() => {
 
 const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase())
 
+function matchesStorageFilter(file: PrinterFile): boolean {
+  return storageFilter.value === 'all' || file.storage === storageFilter.value
+}
+
 const filteredPrints = computed(() => {
   const query = normalizedQuery.value
-  if (!query)
-    return prints.value
-  return prints.value.filter(file =>
-    file.name.toLowerCase().includes(query) || file.path.toLowerCase().includes(query),
-  )
+  return prints.value.filter((file) => {
+    if (!matchesStorageFilter(file))
+      return false
+    if (!query)
+      return true
+    return file.name.toLowerCase().includes(query) || file.path.toLowerCase().includes(query)
+  })
 })
 
 const filteredTimelapses = computed(() => {
   const query = normalizedQuery.value
-  if (!query)
-    return timelapses.value
-  return timelapses.value.filter(file =>
-    file.name.toLowerCase().includes(query),
-  )
+  return timelapses.value.filter((file) => {
+    if (!matchesStorageFilter(file))
+      return false
+    if (!query)
+      return true
+    return file.name.toLowerCase().includes(query)
+  })
 })
 
 function formatFileSize(bytes: number): string {
@@ -179,11 +225,51 @@ function formatFileSize(bytes: number): string {
   return `${(mb / 1024).toFixed(2)} GB`
 }
 
-function getFolderLabel(filePath: string): string {
-  const lastSlash = filePath.lastIndexOf('/')
+function formatCapacityKb(kb: number): string {
+  if (!Number.isFinite(kb) || kb <= 0)
+    return '0 MB'
+  const mb = kb / 1024
+  if (mb < 1024) {
+    return `${mb < 10
+      ? mb.toFixed(1)
+      : Math.round(mb)} MB`
+  }
+  const gb = mb / 1024
+  return `${gb.toFixed(1)} GB`
+}
+
+function formatStorageSummary(pool: StoragePoolState, unavailableLabel: string): string {
+  if (!pool.available)
+    return unavailableLabel
+  if (pool.totalKb <= 0)
+    return 'Available'
+  return `${formatCapacityKb(pool.freeKb)} free / ${formatCapacityKb(pool.totalKb)}`
+}
+
+function getStorageUsedPercent(pool: StoragePoolState): number {
+  if (!pool.available || pool.totalKb <= 0)
+    return 0
+  const used = Math.max(0, pool.totalKb - pool.freeKb)
+  return Math.max(0, Math.min(100, Math.round((used / pool.totalKb) * 100)))
+}
+
+function getStorageLabel(source: StorageSource): string {
+  return source === 'internal'
+    ? 'Internal'
+    : 'USB'
+}
+
+function getFolderLabel(file: PrinterFile): string {
+  if (file.storage === 'internal') {
+    if (file.path.startsWith('/userdata/model/history/'))
+      return 'History'
+    if (file.path.startsWith('/userdata/model/bbl/'))
+      return 'Built-in'
+  }
+  const lastSlash = file.path.lastIndexOf('/')
   if (lastSlash <= 0)
     return '/'
-  return filePath.slice(0, lastSlash)
+  return file.path.slice(0, lastSlash)
 }
 
 function getExtensionBadge(filename: string): string {
@@ -193,20 +279,47 @@ function getExtensionBadge(filename: string): string {
     : 'FILE'
 }
 
-function timelapsePreviewUrl(filename: string): string {
-  return `/api/timelapses/${encodeURIComponent(filename)}`
+function fileItemKey(file: PrinterFile): string {
+  return `${file.storage}:${file.path}`
 }
 
-function timelapseDownloadUrl(filename: string): string {
-  return `/api/timelapses/${encodeURIComponent(filename)}?download=1`
+function timelapseKey(file: PrinterFile): string {
+  return `${file.storage}:${file.name}`
 }
 
-function setPreviewVideoRef(filename: string, el: Element | ComponentPublicInstance | null): void {
+function timelapsePreviewUrl(file: PrinterFile): string {
+  return `/api/timelapses/${encodeURIComponent(file.name)}?storage=${encodeURIComponent(file.storage)}`
+}
+
+function timelapseDownloadUrl(file: PrinterFile): string {
+  return `/api/timelapses/${encodeURIComponent(file.name)}?download=1&storage=${encodeURIComponent(file.storage)}`
+}
+
+function normalizeFileEntry(raw: Partial<PrinterFile>): PrinterFile | null {
+  if (typeof raw.name !== 'string' || typeof raw.path !== 'string')
+    return null
+  const storage: StorageSource = raw.storage === 'internal'
+    ? 'internal'
+    : 'usb'
+  return {
+    name: raw.name,
+    path: raw.path,
+    size: typeof raw.size === 'number' && Number.isFinite(raw.size)
+      ? raw.size
+      : 0,
+    modifiedAt: typeof raw.modifiedAt === 'string'
+      ? raw.modifiedAt
+      : '',
+    storage,
+  }
+}
+
+function setPreviewVideoRef(key: string, el: Element | ComponentPublicInstance | null): void {
   if (el instanceof HTMLVideoElement) {
     previewVideoEl.value = el
-    previewVideoOwner = filename
+    previewVideoOwner = key
   }
-  else if (previewVideoOwner === filename) {
+  else if (previewVideoOwner === key) {
     previewVideoEl.value = null
     previewVideoOwner = null
   }
@@ -223,11 +336,12 @@ function teardownPreviewVideo(): void {
   video.load()
 }
 
-function togglePreview(filename: string): void {
+function togglePreview(file: PrinterFile): void {
+  const key = timelapseKey(file)
   teardownPreviewVideo()
-  previewFilename.value = previewFilename.value === filename
+  previewKey.value = previewKey.value === key
     ? null
-    : filename
+    : key
 }
 
 function showSuccessMessage(message: string): void {
@@ -269,17 +383,21 @@ async function refresh(): Promise<void> {
     const data = await response.json() as FilesResponse
     prints.value = Array.isArray(data.prints)
       ? data.prints
+          .map(entry => normalizeFileEntry(entry))
+          .filter((entry): entry is PrinterFile => entry !== null)
       : []
     timelapses.value = Array.isArray(data.timelapses)
       ? data.timelapses
+          .map(entry => normalizeFileEntry(entry))
+          .filter((entry): entry is PrinterFile => entry !== null)
       : []
 
     if (
-      previewFilename.value
-      && !timelapses.value.some(file => file.name === previewFilename.value)
+      previewKey.value
+      && !timelapses.value.some(file => timelapseKey(file) === previewKey.value)
     ) {
       teardownPreviewVideo()
-      previewFilename.value = null
+      previewKey.value = null
     }
   }
   catch (err) {
@@ -287,7 +405,7 @@ async function refresh(): Promise<void> {
       return
     loadError.value = err instanceof Error
       ? err.message
-      : 'Unable to reach printer FTPS'
+      : 'Unable to reach printer storage'
   }
   finally {
     if (listAbortController === controller) {
@@ -297,7 +415,7 @@ async function refresh(): Promise<void> {
   }
 }
 
-function openPrintModal(file: SdCardFile): void {
+function openPrintModal(file: PrinterFile): void {
   if (!canStartPrint.value)
     return
   selectedPrintFile.value = file
@@ -321,7 +439,7 @@ function handleTabChange(value: string): void {
   if (value === 'prints' || value === 'timelapses') {
     if (value !== 'timelapses') {
       teardownPreviewVideo()
-      previewFilename.value = null
+      previewKey.value = null
     }
     activeTab.value = value
   }
@@ -357,6 +475,7 @@ async function submitStartPrint(): Promise<void> {
       },
       body: JSON.stringify({
         filePath: file.path,
+        storage: file.storage,
         plateNumber: validatedPlate,
         bedLeveling: bedLeveling.value,
         flowCalibration: flowCalibration.value,
@@ -403,11 +522,11 @@ watch(plateNumber, () => {
 
 watch(filteredTimelapses, (visibleFiles) => {
   if (
-    previewFilename.value
-    && !visibleFiles.some(file => file.name === previewFilename.value)
+    previewKey.value
+    && !visibleFiles.some(file => timelapseKey(file) === previewKey.value)
   ) {
     teardownPreviewVideo()
-    previewFilename.value = null
+    previewKey.value = null
   }
 })
 
@@ -435,10 +554,10 @@ onBeforeUnmount(() => {
     <div class="flex items-center justify-between gap-2">
       <div class="min-w-0">
         <h2 class="text-sm font-semibold text-zinc-200">
-          Storage &amp; Files
+          Printer Storage
         </h2>
         <p class="text-[11px] text-zinc-500">
-          USB / MicroSD models and recorded timelapses
+          Internal memory &amp; USB stick models and timelapses
         </p>
       </div>
       <Button
@@ -453,12 +572,90 @@ onBeforeUnmount(() => {
       </Button>
     </div>
 
+    <!-- Storage Capacity Strip -->
+    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2">
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="flex items-center gap-1.5 font-medium text-zinc-200">
+            <HardDrive class="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+            <span>Internal</span>
+          </span>
+          <span
+            class="truncate text-[11px] tabular-nums"
+            :class="storage.internal.available ? 'text-zinc-300' : 'text-zinc-500'"
+          >
+            {{ formatStorageSummary(storage.internal, 'Unavailable') }}
+          </span>
+        </div>
+        <div
+          v-if="storage.internal.available && storage.internal.totalKb > 0"
+          class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800"
+        >
+          <div
+            class="h-full rounded-full bg-sky-400/80 transition-all"
+            :style="{ width: `${getStorageUsedPercent(storage.internal)}%` }"
+          />
+        </div>
+      </div>
+
+      <div class="rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2">
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="flex items-center gap-1.5 font-medium text-zinc-200">
+            <Usb class="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <span>USB Stick</span>
+          </span>
+          <span
+            class="truncate text-[11px] tabular-nums"
+            :class="storage.usb.available ? 'text-zinc-300' : 'text-zinc-500'"
+          >
+            {{ formatStorageSummary(storage.usb, 'Not inserted') }}
+          </span>
+        </div>
+        <div
+          v-if="storage.usb.available && storage.usb.totalKb > 0"
+          class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800"
+        >
+          <div
+            class="h-full rounded-full bg-emerald-400/80 transition-all"
+            :style="{ width: `${getStorageUsedPercent(storage.usb)}%` }"
+          />
+        </div>
+      </div>
+    </div>
+
     <Tabs
       :model-value="activeTab"
       :tabs="tabs"
       aria-label="Printer storage sections"
       @update:model-value="handleTabChange"
     />
+
+    <!-- Storage Filter Pills -->
+    <div
+      role="group"
+      aria-label="Filter by storage source"
+      class="flex flex-wrap items-center gap-1.5"
+    >
+      <button
+        v-for="option in storageFilterOptions"
+        :key="option.value"
+        type="button"
+        :aria-pressed="storageFilter === option.value"
+        class="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+        :class="storageFilter === option.value
+          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+          : 'border-zinc-800 bg-zinc-950/70 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'"
+        @click="storageFilter = option.value"
+      >
+        <span>{{ option.label }}</span>
+        <span
+          class="tabular-nums"
+          :class="storageFilter === option.value ? 'text-emerald-200/80' : 'text-zinc-500'"
+        >
+          {{ option.count }}
+        </span>
+      </button>
+    </div>
 
     <div class="relative">
       <label :for="searchInputId" class="sr-only">
@@ -531,13 +728,15 @@ onBeforeUnmount(() => {
         v-else-if="!loadError && filteredPrints.length === 0 && prints.length > 0"
         class="py-4 text-center text-xs text-zinc-400"
       >
-        No print files match "{{ searchQuery.trim() }}".
+        {{ normalizedQuery
+          ? `No print files match "${searchQuery.trim()}".`
+          : `No print files found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
       </p>
 
       <ul v-else-if="filteredPrints.length > 0" class="divide-y divide-zinc-800/80">
         <li
           v-for="file in filteredPrints"
-          :key="file.path"
+          :key="fileItemKey(file)"
           class="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0"
         >
           <div class="min-w-0 flex-1 space-y-1">
@@ -553,10 +752,22 @@ onBeforeUnmount(() => {
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
               <Badge
                 variant="outline"
-                class="px-1.5 py-0 text-[10px] font-normal text-zinc-400"
+                class="px-1.5 py-0 text-[10px] font-medium"
+                :class="file.storage === 'internal'
+                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'"
               >
-                <Folder class="h-2.5 w-2.5" />
-                <span>{{ getFolderLabel(file.path) }}</span>
+                <HardDrive v-if="file.storage === 'internal'" class="h-2.5 w-2.5" aria-hidden="true" />
+                <Usb v-else class="h-2.5 w-2.5" aria-hidden="true" />
+                <span>{{ getStorageLabel(file.storage) }}</span>
+              </Badge>
+              <Badge
+                variant="outline"
+                class="px-1.5 py-0 text-[10px] font-normal text-zinc-400"
+                :title="file.path"
+              >
+                <Folder class="h-2.5 w-2.5" aria-hidden="true" />
+                <span>{{ getFolderLabel(file) }}</span>
               </Badge>
               <Badge
                 variant="secondary"
@@ -599,23 +810,25 @@ onBeforeUnmount(() => {
         v-if="!loadError && !loading && timelapses.length === 0"
         class="rounded-lg border border-dashed border-zinc-800 py-6 text-center text-xs text-zinc-400"
       >
-        No timelapse videos found in /timelapse.
+        No timelapse videos found on printer storage.
       </p>
       <p
         v-else-if="!loadError && filteredTimelapses.length === 0 && timelapses.length > 0"
         class="py-4 text-center text-xs text-zinc-400"
       >
-        No timelapses match "{{ searchQuery.trim() }}".
+        {{ normalizedQuery
+          ? `No timelapses match "${searchQuery.trim()}".`
+          : `No timelapses found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
       </p>
 
       <ul v-else-if="filteredTimelapses.length > 0" class="divide-y divide-zinc-800/80">
         <li
           v-for="file in filteredTimelapses"
-          :key="file.path"
+          :key="fileItemKey(file)"
           class="space-y-2.5 py-2.5 first:pt-1 last:pb-0"
         >
           <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-1.5">
                 <Film class="h-3.5 w-3.5 shrink-0 text-sky-400/80" />
                 <span
@@ -625,26 +838,39 @@ onBeforeUnmount(() => {
                   {{ file.name }}
                 </span>
               </div>
-              <p class="text-[11px] tabular-nums text-zinc-500">
-                {{ formatFileSize(file.size) }}
-              </p>
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <Badge
+                  variant="outline"
+                  class="px-1.5 py-0 text-[10px] font-medium"
+                  :class="file.storage === 'internal'
+                    ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'"
+                >
+                  <HardDrive v-if="file.storage === 'internal'" class="h-2.5 w-2.5" aria-hidden="true" />
+                  <Usb v-else class="h-2.5 w-2.5" aria-hidden="true" />
+                  <span>{{ getStorageLabel(file.storage) }}</span>
+                </Badge>
+                <span class="tabular-nums text-zinc-500">
+                  {{ formatFileSize(file.size) }}
+                </span>
+              </div>
             </div>
 
             <div class="flex shrink-0 items-center gap-1.5">
               <Button
                 size="sm"
-                :variant="previewFilename === file.name ? 'default' : 'secondary'"
-                :aria-expanded="previewFilename === file.name"
-                :aria-label="previewFilename === file.name ? `Hide preview for ${file.name}` : `Preview ${file.name}`"
+                :variant="previewKey === timelapseKey(file) ? 'default' : 'secondary'"
+                :aria-expanded="previewKey === timelapseKey(file)"
+                :aria-label="previewKey === timelapseKey(file) ? `Hide preview for ${file.name}` : `Preview ${file.name}`"
                 class="h-8 gap-1 px-2.5 text-xs"
-                @click="togglePreview(file.name)"
+                @click="togglePreview(file)"
               >
-                <Play v-if="previewFilename !== file.name" class="h-3 w-3" />
+                <Play v-if="previewKey !== timelapseKey(file)" class="h-3 w-3" />
                 <X v-else class="h-3 w-3" />
-                <span>{{ previewFilename === file.name ? 'Hide' : 'Preview' }}</span>
+                <span>{{ previewKey === timelapseKey(file) ? 'Hide' : 'Preview' }}</span>
               </Button>
               <a
-                :href="timelapseDownloadUrl(file.name)"
+                :href="timelapseDownloadUrl(file)"
                 :download="file.name"
                 class="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-zinc-800 px-2.5 text-xs font-medium text-zinc-100 transition hover:bg-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                 :aria-label="`Download ${file.name}`"
@@ -656,15 +882,15 @@ onBeforeUnmount(() => {
           </div>
 
           <div
-            v-if="previewFilename === file.name"
+            v-if="previewKey === timelapseKey(file)"
             class="overflow-hidden rounded-xl border border-zinc-800 bg-black"
           >
             <video
-              :ref="el => setPreviewVideoRef(file.name, el)"
+              :ref="el => setPreviewVideoRef(timelapseKey(file), el)"
               controls
               playsinline
               preload="metadata"
-              :src="timelapsePreviewUrl(file.name)"
+              :src="timelapsePreviewUrl(file)"
               :aria-label="`Timelapse preview: ${file.name}`"
               class="aspect-video w-full bg-black"
             />
@@ -687,9 +913,20 @@ onBeforeUnmount(() => {
         @submit.prevent="submitStartPrint"
       >
         <div class="flex flex-wrap items-center gap-2 rounded-xl border border-zinc-800/80 bg-zinc-900/60 px-3 py-2.5 text-xs">
-          <Badge variant="outline" class="px-2 py-0.5 text-[11px]">
-            <Folder class="h-3 w-3" />
-            <span>{{ selectedPrintFile.path }}</span>
+          <Badge
+            variant="outline"
+            class="px-2 py-0.5 text-[11px]"
+            :class="selectedPrintFile.storage === 'internal'
+              ? 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'"
+          >
+            <HardDrive v-if="selectedPrintFile.storage === 'internal'" class="h-3 w-3" aria-hidden="true" />
+            <Usb v-else class="h-3 w-3" aria-hidden="true" />
+            <span>{{ getStorageLabel(selectedPrintFile.storage) }}</span>
+          </Badge>
+          <Badge variant="outline" class="max-w-full truncate px-2 py-0.5 text-[11px]">
+            <Folder class="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span class="truncate">{{ selectedPrintFile.path }}</span>
           </Badge>
           <span class="tabular-nums text-zinc-400">
             {{ formatFileSize(selectedPrintFile.size) }}
@@ -760,7 +997,7 @@ onBeforeUnmount(() => {
           <label class="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-3 py-2.5">
             <div>
               <span class="block text-xs font-medium text-zinc-200">Record Timelapse</span>
-              <span class="block text-[11px] text-zinc-500">Capture timelapse video to storage</span>
+              <span class="block text-[11px] text-zinc-500">Capture timelapse video to printer storage</span>
             </div>
             <input
               v-model="recordTimelapse"

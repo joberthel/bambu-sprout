@@ -406,6 +406,7 @@ const progressBarClass = computed(() => {
       :printer-connected="telemetry.connected && wsConnected"
       :read-only="serverMeta.readOnly"
       :has-ams="telemetry.ams.length > 0"
+      :storage="telemetry.storage"
     />
   </main>
 </template>
