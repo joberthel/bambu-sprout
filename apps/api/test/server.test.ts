@@ -1305,10 +1305,14 @@ describe('buildServer', () => {
       { filePath: '/cache/benchy.3mf?x=1' },
       { filePath: '/cache/benchy.3mf#frag' },
       { filePath: '/cache/benchy.3mf\nG28' },
+      { filePath: '/cache/user@host/benchy.3mf' },
+      { filePath: '/cache/   /benchy.3mf' },
       { filePath: '/cache/notes.txt' },
       { filePath: '/cache/benchy.3mf', plateNumber: 0 },
       { filePath: '/cache/benchy.3mf', plateNumber: 33 },
       { filePath: '/cache/benchy.3mf', plateNumber: 1.5 },
+      { filePath: '/cache/benchy.3mf', plateNumber: 'NaN' },
+      { filePath: '/cache/benchy.3mf', plateNumber: null },
       {
         filePath: '/cache/benchy.3mf',
         amsMapping: [-2],
@@ -1368,6 +1372,12 @@ describe('buildServer', () => {
     expect(inlineRes.headers['content-disposition']).toBe('inline; filename="timelapse_2026-04-01.mp4"')
     expect(inlineRes.headers['cache-control']).toBe('private, max-age=300')
     expect(inlineRes.rawPayload).toEqual(mp4Bytes)
+    expect(ftps.streamTimelapse).toHaveBeenCalledWith(
+      'timelapse_2026-04-01.mp4',
+      expect.objectContaining({
+        signal: expect.any(AbortSignal),
+      }),
+    )
 
     // Valid download attachment header
     const downloadRes = await app.inject({
@@ -1415,14 +1425,21 @@ describe('buildServer', () => {
     await app.close()
   })
 
-  it('destroys timelapse stream when HTTP client disconnects mid-download', async () => {
+  it('destroys timelapse stream and aborts signal when HTTP client disconnects mid-download', async () => {
     let streamDestroyed!: () => void
     const streamDestroyedPromise = new Promise<void>((resolve) => {
       streamDestroyed = resolve
     })
+    let signalAborted!: () => void
+    const signalAbortedPromise = new Promise<void>((resolve) => {
+      signalAborted = resolve
+    })
 
     const ftps = createFakeFtps()
-    vi.mocked(ftps.streamTimelapse).mockImplementationOnce(async () => {
+    vi.mocked(ftps.streamTimelapse).mockImplementationOnce(async (_name, options) => {
+      options?.signal?.addEventListener('abort', () => {
+        signalAborted()
+      }, { once: true })
       const stream = new Readable({
         read() {},
         destroy(err, callback) {
@@ -1451,8 +1468,88 @@ describe('buildServer', () => {
       req.on('error', () => {})
     })
 
-    await streamDestroyedPromise
+    await Promise.all([streamDestroyedPromise, signalAbortedPromise])
     await app.close()
+  })
+
+  it('aborts active and queued timelapse streams during graceful server shutdown without hanging', async () => {
+    let activeSignalAborted!: () => void
+    const activeSignalAbortedPromise = new Promise<void>((resolve) => {
+      activeSignalAborted = resolve
+    })
+    let activeStreamDestroyed!: () => void
+    const activeStreamDestroyedPromise = new Promise<void>((resolve) => {
+      activeStreamDestroyed = resolve
+    })
+    let pendingRequestStarted!: () => void
+    const pendingRequestReady = new Promise<void>((resolve) => {
+      pendingRequestStarted = resolve
+    })
+    let pendingSignalAborted!: () => void
+    const pendingSignalAbortedPromise = new Promise<void>((resolve) => {
+      pendingSignalAborted = resolve
+    })
+
+    const ftps = createFakeFtps()
+    vi.mocked(ftps.streamTimelapse)
+      .mockImplementationOnce(async (_name, options) => {
+        options?.signal?.addEventListener('abort', () => {
+          activeSignalAborted()
+        }, { once: true })
+        const stream = new Readable({
+          read() {},
+          destroy(err, callback) {
+            activeStreamDestroyed()
+            callback(err)
+          },
+        })
+        stream.push(Buffer.from('0000001866747970', 'hex'))
+        return stream
+      })
+      .mockImplementationOnce((_name, options) => {
+        pendingRequestStarted()
+        return new Promise<Readable>((_resolve, reject) => {
+          options?.signal?.addEventListener('abort', () => {
+            pendingSignalAborted()
+            reject(options.signal?.reason ?? new Error('Aborted'))
+          }, { once: true })
+        })
+      })
+
+    const app = await buildServer({
+      bridge: createFakeBridge(true, 'IDLE'),
+      ftps,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+    const address = await app.listen({ port: 0, host: '127.0.0.1' })
+
+    const activeReq = await new Promise<http.ClientRequest>((resolve, reject) => {
+      const req = http.get(`${address}/api/timelapses/active.mp4`, (res) => {
+        res.on('error', () => {})
+        res.once('data', () => {
+          resolve(req)
+        })
+      })
+      req.on('error', (err) => {
+        if (!req.destroyed)
+          reject(err)
+      })
+    })
+    activeReq.removeAllListeners('error')
+    activeReq.on('error', () => {})
+
+    const pendingReq = http.get(`${address}/api/timelapses/queued.mp4`)
+    pendingReq.on('error', () => {})
+    await pendingRequestReady
+
+    await app.close()
+    await Promise.all([
+      activeSignalAbortedPromise,
+      activeStreamDestroyedPromise,
+      pendingSignalAbortedPromise,
+    ])
+    activeReq.destroy()
+    pendingReq.destroy()
   })
 })
 

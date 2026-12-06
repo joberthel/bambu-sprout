@@ -405,6 +405,7 @@ describe('mockBambuBridge', () => {
 
     expect(bridge.getLastStartPrint()).toBeNull()
     expect(() => bridge.startPrint({ filePath: '../bad.3mf' })).toThrow('Invalid print file path')
+    expect(() => bridge.startPrint({ filePath: '/cache/Gridfinity_2x3_Bin.3mf', plateNumber: Number.NaN })).toThrow(RangeError)
 
     bridge.startPrint({
       filePath: '/cache/Gridfinity_2x3_Bin.3mf',
@@ -479,5 +480,14 @@ describe('mockFtpsClient', () => {
 
     await expect(ftps.streamTimelapse('../secret.mp4')).rejects.toThrow('Invalid timelapse filename')
     await expect(ftps.streamTimelapse('nonexistent.mp4')).rejects.toBeInstanceOf(FtpsNotFoundError)
+
+    const aborted = new AbortController()
+    aborted.abort(new Error('Cancelled'))
+    await expect(ftps.streamTimelapse(timelapses[0]!.name, { signal: aborted.signal })).rejects.toThrow('Cancelled')
+
+    const midController = new AbortController()
+    const abortableStream = await ftps.streamTimelapse(timelapses[0]!.name, { signal: midController.signal })
+    midController.abort()
+    expect(abortableStream.destroyed).toBe(true)
   })
 })

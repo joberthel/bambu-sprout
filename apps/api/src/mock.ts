@@ -1,5 +1,5 @@
 import type { Readable } from 'node:stream'
-import type { SdCardFile } from './ftps.js'
+import type { SdCardFile, StreamTimelapseOptions } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
 import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
@@ -297,6 +297,8 @@ export class MockBambuBridge extends EventEmitter implements BridgeLike {
     const normalizedPath = normalizePrintFilePath(options.filePath)
     if (!normalizedPath)
       throw new TypeError('Invalid print file path')
+    if (options.plateNumber !== undefined && !Number.isFinite(options.plateNumber))
+      throw new RangeError('Plate number must be a finite number')
 
     const basename = normalizedPath.split('/').at(-1) ?? normalizedPath
     this.lastStartPrint = {
@@ -539,14 +541,38 @@ export class MockFtpsClient implements FtpsLike {
     }))
   }
 
-  async streamTimelapse(filename: string): Promise<Readable> {
+  async streamTimelapse(filename: string, options: StreamTimelapseOptions = {}): Promise<Readable> {
     if (!isValidTimelapseFilename(filename))
       throw new Error('Invalid timelapse filename')
+
+    const { signal } = options
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason
+      if (reason instanceof Error)
+        throw reason
+      const err = new Error('Timelapse stream aborted')
+      err.name = 'AbortError'
+      throw err
+    }
 
     const match = SAMPLE_TIMELAPSE_FILES.find(file => file.name === filename)
     if (!match)
       throw new FtpsNotFoundError(filename)
 
-    return NodeReadable.from([SAMPLE_TIMELAPSE_MP4_BYTES])
+    const stream = NodeReadable.from([SAMPLE_TIMELAPSE_MP4_BYTES])
+    if (signal) {
+      const onAbort = (): void => {
+        if (!stream.destroyed)
+          stream.destroy()
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      const cleanup = (): void => {
+        signal.removeEventListener('abort', onAbort)
+      }
+      stream.once('close', cleanup)
+      stream.once('end', cleanup)
+    }
+
+    return stream
   }
 }

@@ -24,6 +24,12 @@ export interface FtpClientLike {
   close: () => void
 }
 
+export interface StreamTimelapseOptions {
+  directory?: string
+  signal?: AbortSignal
+  stallTimeoutMs?: number
+}
+
 export class FtpsNotFoundError extends Error {
   readonly code = 550
 
@@ -38,8 +44,18 @@ export const DEFAULT_TIMELAPSE_DIRECTORY = '/timelapse'
 
 const DEFAULT_FTPS_PORT = 990
 const DEFAULT_FTPS_TIMEOUT_MS = 15_000
+const DEFAULT_STREAM_STALL_TIMEOUT_MS = 15_000
 const PRINT_FILE_PATTERN = /\.(?:3mf|gcode)$/i
 const TIMELAPSE_FILENAME_PATTERN = /^[\w.-]+\.mp4$/
+
+function createAbortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason
+  if (reason instanceof Error)
+    return reason
+  const err = new Error('Timelapse stream aborted')
+  err.name = 'AbortError'
+  return err
+}
 
 export function isValidTimelapseFilename(name: string): boolean {
   if (name.length === 0 || name.length > 255 || name.startsWith('.') || name.includes('..'))
@@ -178,11 +194,21 @@ export class BambuFtpsClient {
 
   async streamTimelapse(
     filename: string,
-    directory = DEFAULT_TIMELAPSE_DIRECTORY,
+    options: StreamTimelapseOptions = {},
   ): Promise<Readable> {
     if (!isValidTimelapseFilename(filename))
       throw new Error('Invalid timelapse filename')
 
+    const { signal } = options
+    if (signal?.aborted)
+      throw createAbortError(signal)
+
+    const directory = options.directory ?? DEFAULT_TIMELAPSE_DIRECTORY
+    const stallTimeoutMs = options.stallTimeoutMs !== undefined
+      && Number.isFinite(options.stallTimeoutMs)
+      && options.stallTimeoutMs > 0
+      ? options.stallTimeoutMs
+      : DEFAULT_STREAM_STALL_TIMEOUT_MS
     const remotePath = joinRemotePath(directory, filename)
 
     return new Promise<Readable>((resolveStream, rejectStream) => {
@@ -200,31 +226,156 @@ export class BambuFtpsClient {
         rejectStream(err)
       }
 
+      const onPreStartAbort = (): void => {
+        settleReject(createAbortError(signal))
+      }
+      signal?.addEventListener('abort', onPreStartAbort, { once: true })
+
       void this.enqueue(async () => {
+        signal?.removeEventListener('abort', onPreStartAbort)
+        if (signal?.aborted) {
+          settleReject(createAbortError(signal))
+          return
+        }
+
         const client = this.createClient()
         const passThrough = new PassThrough()
-        const onAbort = (): void => {
+        let aborted = false
+        let stalled = false
+        let stallTimer: ReturnType<typeof setTimeout> | null = null
+        let deferredStreamError: Error | null = null
+        let errorGuardAttached = true
+
+        const clearStallTimer = (): void => {
+          if (stallTimer) {
+            clearTimeout(stallTimer)
+            stallTimer = null
+          }
+        }
+
+        const armStallTimer = (): void => {
+          clearStallTimer()
+          if (aborted || stalled || passThrough.destroyed || passThrough.writableEnded)
+            return
+          stallTimer = setTimeout(() => {
+            stallTimer = null
+            if (aborted || stalled || passThrough.destroyed || passThrough.writableEnded)
+              return
+            if (!passThrough.writableNeedDrain && passThrough.readableLength === 0) {
+              armStallTimer()
+              return
+            }
+            stalled = true
+            client.close()
+            if (!passThrough.destroyed)
+              passThrough.destroy()
+          }, stallTimeoutMs)
+          stallTimer.unref()
+        }
+
+        const internalErrorGuard = (err: Error): void => {
+          if (!deferredStreamError)
+            deferredStreamError = err
+          errorGuardAttached = false
+          passThrough.off('error', internalErrorGuard)
+        }
+
+        const onNewListener = (event: string | symbol, listener: (...args: unknown[]) => void): void => {
+          if (event !== 'error' || listener === internalErrorGuard)
+            return
+          if (errorGuardAttached) {
+            errorGuardAttached = false
+            passThrough.off('error', internalErrorGuard)
+          }
+          passThrough.off('newListener', onNewListener)
+          if (deferredStreamError) {
+            const pending = deferredStreamError
+            deferredStreamError = null
+            queueMicrotask(() => {
+              if (passThrough.listenerCount('error') > 0)
+                passThrough.emit('error', pending)
+            })
+          }
+        }
+
+        const cleanupErrorGuard = (): void => {
+          if (errorGuardAttached) {
+            errorGuardAttached = false
+            passThrough.off('error', internalErrorGuard)
+            passThrough.off('newListener', onNewListener)
+          }
+        }
+
+        const onPassThroughClose = (): void => {
+          clearStallTimer()
           client.close()
         }
 
-        passThrough.once('close', onAbort)
-        passThrough.once('readable', () => {
+        const onSignalAbort = (): void => {
+          if (aborted)
+            return
+          aborted = true
+          clearStallTimer()
+          if (!settled)
+            settleReject(createAbortError(signal))
+          client.close()
+          if (!passThrough.destroyed)
+            passThrough.destroy()
+        }
+
+        let dataProgressAttached = false
+        const onConsumerProgress = (): void => {
+          armStallTimer()
+        }
+
+        const onConsumerResume = (): void => {
+          armStallTimer()
+          if (!dataProgressAttached) {
+            dataProgressAttached = true
+            passThrough.on('data', onConsumerProgress)
+          }
+        }
+
+        const onReadable = (): void => {
           settleResolve(passThrough)
-        })
+          armStallTimer()
+        }
+
+        passThrough.on('error', internalErrorGuard)
+        passThrough.on('newListener', onNewListener)
+        passThrough.once('close', cleanupErrorGuard)
+        passThrough.once('close', onPassThroughClose)
+        passThrough.once('readable', onReadable)
+        passThrough.on('drain', onConsumerProgress)
+        passThrough.on('resume', onConsumerResume)
+        signal?.addEventListener('abort', onSignalAbort, { once: true })
 
         try {
           await this.connectClient(client)
+          if (signal?.aborted) {
+            onSignalAbort()
+            return
+          }
           await client.downloadTo(passThrough, remotePath)
           if (!passThrough.writableEnded && !passThrough.destroyed)
             passThrough.end()
           settleResolve(passThrough)
         }
         catch (err) {
+          if (aborted || stalled) {
+            if (!settled)
+              settleReject(createAbortError(signal))
+            if (!passThrough.destroyed)
+              passThrough.destroy()
+            return
+          }
+
           const mappedErr = isFtpNotFoundError(err)
             ? new FtpsNotFoundError(filename)
             : err
           if (!settled) {
-            passThrough.off('close', onAbort)
+            passThrough.off('close', onPassThroughClose)
+            passThrough.off('newListener', onNewListener)
             passThrough.destroy()
             settleReject(mappedErr)
           }
@@ -235,7 +386,13 @@ export class BambuFtpsClient {
           }
         }
         finally {
-          passThrough.off('close', onAbort)
+          clearStallTimer()
+          signal?.removeEventListener('abort', onSignalAbort)
+          passThrough.off('close', onPassThroughClose)
+          passThrough.off('readable', onReadable)
+          passThrough.off('data', onConsumerProgress)
+          passThrough.off('drain', onConsumerProgress)
+          passThrough.off('resume', onConsumerResume)
           client.close()
         }
       })

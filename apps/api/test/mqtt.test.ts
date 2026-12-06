@@ -877,6 +877,10 @@ describe('bambuBridge', () => {
       '/cache/benchy.3mf\nG28',
       '/cache/benchy.3mf\0.txt',
       '/cache/%2e%2e/benchy.3mf',
+      '/cache/user@host/benchy.3mf',
+      'evil@host/benchy.3mf',
+      '/cache/   /benchy.3mf',
+      '/   /benchy.3mf',
       '/cache/notes.txt',
       `${'a'.repeat(510)}.3mf`,
     ]
@@ -910,6 +914,9 @@ describe('bambuBridge', () => {
     })
 
     expect(() => bridge.startPrint({ filePath: '../bad.3mf' })).toThrow('Invalid print file path')
+    expect(() => bridge.startPrint({ filePath: '/cache/Gridfinity_Bin.3mf', plateNumber: Number.NaN })).toThrow(RangeError)
+    expect(() => bridge.startPrint({ filePath: '/cache/Gridfinity_Bin.3mf', plateNumber: Number.POSITIVE_INFINITY })).toThrow(RangeError)
+    expect(() => bridge.startPrint({ filePath: '/cache/Gridfinity_Bin.3mf', plateNumber: Number.NEGATIVE_INFINITY })).toThrow(RangeError)
 
     const payloads = fakeClient.publish.mock.calls.map(call => JSON.parse(String(call[1])) as { print: Record<string, unknown> })
     expect(payloads[0]).toEqual({
@@ -917,9 +924,16 @@ describe('bambuBridge', () => {
         sequence_id: '1',
         command: 'project_file',
         param: 'Metadata/plate_1.gcode',
+        project_id: '0',
+        profile_id: '0',
+        task_id: '0',
+        subtask_id: '0',
         subtask_name: 'Gridfinity_Bin.3mf',
-        url: 'ftp://cache/Gridfinity_Bin.3mf',
-        bed_leveling: true,
+        file: '',
+        url: 'ftp:///cache/Gridfinity_Bin.3mf',
+        md5: '',
+        bed_type: 'auto',
+        bed_levelling: true,
         flow_cali: false,
         vibration_cali: true,
         layer_inspect: false,
@@ -933,9 +947,16 @@ describe('bambuBridge', () => {
         sequence_id: '2',
         command: 'project_file',
         param: 'Metadata/plate_3.gcode',
+        project_id: '0',
+        profile_id: '0',
+        task_id: '0',
+        subtask_id: '0',
         subtask_name: 'MultiPlate.3mf',
-        url: 'ftp://model/MultiPlate.3mf',
-        bed_leveling: false,
+        file: '',
+        url: 'ftp:///model/MultiPlate.3mf',
+        md5: '',
+        bed_type: 'auto',
+        bed_levelling: false,
         flow_cali: true,
         vibration_cali: true,
         layer_inspect: false,
@@ -949,9 +970,16 @@ describe('bambuBridge', () => {
         sequence_id: '3',
         command: 'project_file',
         param: 'Cable_Clip.gcode',
+        project_id: '0',
+        profile_id: '0',
+        task_id: '0',
+        subtask_id: '0',
         subtask_name: 'Cable_Clip.gcode',
-        url: 'ftp://Cable_Clip.gcode',
-        bed_leveling: true,
+        file: '',
+        url: 'ftp:///Cable_Clip.gcode',
+        md5: '',
+        bed_type: 'auto',
+        bed_levelling: true,
         flow_cali: false,
         vibration_cali: true,
         layer_inspect: false,

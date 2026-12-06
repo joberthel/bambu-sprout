@@ -24,7 +24,7 @@ export interface StartPrintOptions {
 
 const PRINT_FILE_EXTENSION = /\.(?:3mf|gcode)$/i
 const THREE_MF_EXTENSION = /\.3mf$/i
-const UNSAFE_PRINT_PATH_CHARS = /[\\?#:"<>|%]/
+const UNSAFE_PRINT_PATH_CHARS = /[\\?#:"<>|%@]/
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -52,7 +52,7 @@ export function normalizePrintFilePath(rawPath: string): string | null {
 
   const segments = withoutLeadingSlash.split('/')
   for (const segment of segments) {
-    if (segment.length === 0 || segment.startsWith('.') || segment.includes('..'))
+    if (segment.trim().length === 0 || segment.startsWith('.') || segment.includes('..'))
       return null
   }
 
@@ -735,9 +735,13 @@ export class BambuBridge extends EventEmitter {
     if (!normalizedPath)
       throw new TypeError('Invalid print file path')
 
+    const rawPlateNumber = options.plateNumber ?? 1
+    if (!Number.isFinite(rawPlateNumber))
+      throw new RangeError('Plate number must be a finite number')
+
     const basename = normalizedPath.split('/').at(-1) ?? normalizedPath
     const isThreeMf = THREE_MF_EXTENSION.test(basename)
-    const plateNumber = Math.max(1, Math.min(32, Math.round(options.plateNumber ?? 1)))
+    const plateNumber = Math.max(1, Math.min(32, Math.round(rawPlateNumber)))
     const useAms = options.useAms ?? true
     const amsMapping = options.amsMapping !== undefined
       ? [...options.amsMapping]
@@ -745,7 +749,7 @@ export class BambuBridge extends EventEmitter {
           ? [0]
           : [])
 
-    // Bambu LAN project_file expects a single normalized relative path after ftp:// (no double slashes).
+    // Bambu LAN project_file expects a 3-slash local FTP URI (ftp:///<relativePath>) and firmware schema keys.
     // For .3mf archives, param targets the sliced plate inside the archive; for raw .gcode, param is the file path.
     this.publishCommand({
       print: {
@@ -754,9 +758,16 @@ export class BambuBridge extends EventEmitter {
         param: isThreeMf
           ? `Metadata/plate_${plateNumber}.gcode`
           : normalizedPath,
+        project_id: '0',
+        profile_id: '0',
+        task_id: '0',
+        subtask_id: '0',
         subtask_name: basename,
-        url: `ftp://${normalizedPath}`,
-        bed_leveling: options.bedLeveling ?? true,
+        file: '',
+        url: `ftp:///${normalizedPath}`,
+        md5: '',
+        bed_type: 'auto',
+        bed_levelling: options.bedLeveling ?? true,
         flow_cali: options.flowCalibration ?? false,
         vibration_cali: true,
         layer_inspect: false,

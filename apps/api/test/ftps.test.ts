@@ -1,6 +1,7 @@
 import type { Writable } from 'node:stream'
 import type { FtpClientLike } from '../src/ftps.js'
 import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -391,5 +392,195 @@ describe('bambuFtpsClient', () => {
     })
     failMidStream()
     expect((await streamError).message).toBe('data socket dropped')
+  })
+
+  it('guards against unhandled error events when downloadTo fails right after first chunk before caller attaches listener', async () => {
+    const uncaughtSpy = vi.fn()
+    process.on('uncaughtException', uncaughtSpy)
+
+    try {
+      // Case 1: Caller attaches error listener after a macrotask delay and still receives the deferred error
+      const immediateFailFtps = new BambuFtpsClient(
+        { ip: '192.168.1.50', accessCode: '12345678' },
+        () => ({
+          access: vi.fn().mockResolvedValue(undefined),
+          list: vi.fn().mockResolvedValue([]),
+          downloadTo: vi.fn((destination: Writable) => new Promise<void>((_resolve, reject) => {
+            destination.write(Buffer.from('initial-chunk'))
+            process.nextTick(() => {
+              reject(new Error('immediate mid-stream failure'))
+            })
+          })),
+          close: vi.fn(),
+        }),
+      )
+
+      const stream = await immediateFailFtps.streamTimelapse('race.mp4')
+      await new Promise(resolve => setTimeout(resolve, 15))
+      const deferredError = await new Promise<Error>((resolve) => {
+        stream.once('error', resolve)
+      })
+      expect(deferredError.message).toBe('immediate mid-stream failure')
+
+      // Case 2: Caller never attaches an error listener at all — must not crash process
+      const unlistenedStream = await immediateFailFtps.streamTimelapse('unlistened.mp4')
+      await new Promise(resolve => setTimeout(resolve, 15))
+      expect(unlistenedStream.destroyed).toBe(true)
+      expect(uncaughtSpy).not.toHaveBeenCalled()
+    }
+    finally {
+      process.off('uncaughtException', uncaughtSpy)
+    }
+  })
+
+  it('skips opening FTPS for pre-aborted or queued-aborted signals and aborts mid-transfer cleanly', async () => {
+    const createClient = vi.fn()
+    const preAbortedFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      createClient,
+    )
+
+    // Pre-aborted signal with default AbortError and custom Error reason
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(preAbortedFtps.streamTimelapse('clip.mp4', { signal: preAborted.signal })).rejects.toThrow('aborted')
+
+    const customAborted = new AbortController()
+    customAborted.abort(new Error('Request cancelled'))
+    await expect(preAbortedFtps.streamTimelapse('clip.mp4', { signal: customAborted.signal })).rejects.toThrow('Request cancelled')
+    expect(createClient).not.toHaveBeenCalled()
+
+    // Queued request aborted before its turn never opens an FTPS session
+    let releaseBlocker!: () => void
+    const blockerGate = new Promise<void>((resolve) => {
+      releaseBlocker = resolve
+    })
+    let openedSessions = 0
+    const queueFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => {
+        openedSessions += 1
+        return {
+          access: vi.fn().mockResolvedValue(undefined),
+          list: vi.fn(async () => {
+            await blockerGate
+            return []
+          }),
+          downloadTo: vi.fn().mockResolvedValue(undefined),
+          close: vi.fn(),
+        }
+      },
+    )
+
+    const blockingList = queueFtps.listPrintFiles('/')
+    await new Promise(resolve => setTimeout(resolve, 10))
+    const queuedController = new AbortController()
+    const queuedStream = queueFtps.streamTimelapse('queued.mp4', { signal: queuedController.signal })
+    queuedController.abort(new Error('Shutdown before start'))
+    await expect(queuedStream).rejects.toThrow('Shutdown before start')
+    releaseBlocker()
+    await blockingList
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(openedSessions).toBe(1)
+
+    // Mid-transfer signal abort closes FTPS client, destroys stream cleanly, and releases the queue
+    let rejectDownload!: (err: Error) => void
+    let midTransferOpened = 0
+    const closeSpy = vi.fn(() => {
+      rejectDownload?.(new Error('Client closed'))
+    })
+
+    const midAbortFtps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => {
+        midTransferOpened += 1
+        const id = midTransferOpened
+        return {
+          access: vi.fn().mockResolvedValue(undefined),
+          list: vi.fn().mockResolvedValue([
+            {
+              name: 'next.3mf',
+              size: 100,
+              rawModifiedAt: '2026-04-01',
+              isFile: true,
+            },
+          ]),
+          downloadTo: vi.fn((destination: Writable) => new Promise<void>((_resolve, reject) => {
+            if (id === 1) {
+              destination.write(Buffer.from('chunk-1'))
+              rejectDownload = reject
+            }
+          })),
+          close: closeSpy,
+        }
+      },
+    )
+
+    const midController = new AbortController()
+    const activeStream = await midAbortFtps.streamTimelapse('long.mp4', { signal: midController.signal })
+    const queuedListAfterAbort = midAbortFtps.listPrintFiles('/')
+    midController.abort(new Error('Client disconnected'))
+
+    const filesAfterAbort = await queuedListAfterAbort
+    expect(filesAfterAbort[0]?.name).toBe('next.3mf')
+    expect(activeStream.destroyed).toBe(true)
+    expect(closeSpy).toHaveBeenCalled()
+  })
+
+  it('aborts stalled backpressured timelapse transfers via watchdog so the FTPS queue never deadlocks', async () => {
+    let rejectStalledDownload!: (err: Error) => void
+    const closeSpy = vi.fn(() => {
+      rejectStalledDownload?.(new Error('Client closed on stall'))
+    })
+    let sessionCount = 0
+
+    const ftps = new BambuFtpsClient(
+      { ip: '192.168.1.50', accessCode: '12345678' },
+      () => {
+        sessionCount += 1
+        const id = sessionCount
+        return {
+          access: vi.fn().mockResolvedValue(undefined),
+          list: vi.fn().mockResolvedValue([
+            {
+              name: 'unblocked.3mf',
+              size: 256,
+              rawModifiedAt: '2026-04-05',
+              isFile: true,
+            },
+          ]),
+          downloadTo: vi.fn((destination: Writable) => new Promise<void>((resolve, reject) => {
+            if (id === 1) {
+              // Write >16KB to trigger PassThrough backpressure without ending
+              destination.write(Buffer.alloc(32 * 1024, 0xAB))
+              rejectStalledDownload = reject
+              return
+            }
+            // Active consumer case: drip two chunks within stall timeout
+            destination.write(Buffer.from('part-1:'))
+            setTimeout(() => {
+              destination.write(Buffer.from('part-2'))
+              destination.end()
+              resolve()
+            }, 25)
+          })),
+          close: closeSpy,
+        }
+      },
+    )
+
+    // Consumer receives stream (like <video preload="metadata">) and never drains it
+    const stalledStream = await ftps.streamTimelapse('stalled.mp4', { stallTimeoutMs: 40 })
+    const nextListPromise = ftps.listPrintFiles('/')
+
+    const nextFiles = await nextListPromise
+    expect(nextFiles[0]?.name).toBe('unblocked.3mf')
+    expect(stalledStream.destroyed).toBe(true)
+    expect(closeSpy).toHaveBeenCalled()
+
+    // Actively draining consumer completes normally without being killed by watchdog
+    const healthyStream = await ftps.streamTimelapse('healthy.mp4', { stallTimeoutMs: 80 })
+    const result = await readStreamToBuffer(healthyStream)
+    expect(result.toString('utf8')).toBe('part-1:part-2')
   })
 })

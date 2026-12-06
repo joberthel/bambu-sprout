@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
-import type { SdCardFile } from './ftps.js'
+import type { SdCardFile, StreamTimelapseOptions } from './ftps.js'
 import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import { Buffer } from 'node:buffer'
 import { existsSync } from 'node:fs'
@@ -44,7 +44,7 @@ export interface ConnectableBridge extends BridgeLike {
 export interface FtpsLike {
   listPrintFiles: (directory?: string | readonly string[]) => Promise<SdCardFile[]>
   listTimelapses: (directory?: string) => Promise<SdCardFile[]>
-  streamTimelapse: (filename: string, directory?: string) => Promise<Readable>
+  streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
 }
 
 export interface ServerOptions {
@@ -235,7 +235,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     : DEFAULT_CAMERA_TIMEOUT_MS
   const sockets = new Set<WebSocket>()
   const socketAlive = new Map<WebSocket, boolean>()
-  const activeCameraTeardowns = new Set<() => void>()
+  const activeStreamTeardowns = new Set<() => void>()
 
   const cleanupSocket = (socket: WebSocket): void => {
     sockets.delete(socket)
@@ -284,8 +284,8 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
   options.bridge.on('state', handleStateUpdate)
   app.addHook('preClose', async () => {
-    const teardowns = [...activeCameraTeardowns]
-    activeCameraTeardowns.clear()
+    const teardowns = [...activeStreamTeardowns]
+    activeStreamTeardowns.clear()
     for (const teardown of teardowns)
       teardown()
   })
@@ -482,23 +482,42 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     if (hasEncodedTraversal || !isValidTimelapseFilename(name))
       return reply.code(400).send({ error: 'Invalid timelapse filename' })
 
+    const controller = new AbortController()
     let clientDisconnected = false
     let activeStream: Readable | null = null
-    const onClientClose = (): void => {
-      if (reply.raw.writableEnded)
+
+    const cleanup = (): void => {
+      reply.raw.off('close', onClientClose)
+      activeStreamTeardowns.delete(abortTimelapse)
+    }
+
+    function abortTimelapse(): void {
+      if (clientDisconnected)
         return
       clientDisconnected = true
+      cleanup()
+      controller.abort(new Error('Client disconnected'))
       if (activeStream && !activeStream.destroyed)
         activeStream.destroy()
+      if (!reply.raw.writableEnded && !reply.raw.destroyed)
+        reply.raw.destroy()
     }
-    reply.raw.once('close', onClientClose)
+
+    function onClientClose(): void {
+      if (reply.raw.writableEnded || clientDisconnected)
+        return
+      abortTimelapse()
+    }
+
+    activeStreamTeardowns.add(abortTimelapse)
+    reply.raw.on('close', onClientClose)
 
     let stream: Readable
     try {
-      stream = await options.ftps.streamTimelapse(name)
+      stream = await options.ftps.streamTimelapse(name, { signal: controller.signal })
     }
     catch (err) {
-      reply.raw.off('close', onClientClose)
+      cleanup()
       if (clientDisconnected) {
         reply.hijack()
         return
@@ -511,19 +530,16 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     activeStream = stream
     if (clientDisconnected) {
-      reply.raw.off('close', onClientClose)
+      cleanup()
       if (!stream.destroyed)
         stream.destroy()
       reply.hijack()
       return
     }
 
-    const detachClose = (): void => {
-      reply.raw.off('close', onClientClose)
-    }
-    stream.once('close', detachClose)
-    stream.once('end', detachClose)
-    stream.once('error', detachClose)
+    stream.once('close', cleanup)
+    stream.once('end', cleanup)
+    stream.once('error', cleanup)
 
     const disposition = query.download === '1'
       ? 'attachment'
@@ -550,7 +566,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     const cleanup = (): void => {
       reply.raw.off('close', onClientClose)
-      activeCameraTeardowns.delete(abortStream)
+      activeStreamTeardowns.delete(abortStream)
     }
 
     function abortStream(): void {
@@ -570,7 +586,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       abortStream()
     }
 
-    activeCameraTeardowns.add(abortStream)
+    activeStreamTeardowns.add(abortStream)
     reply.raw.on('close', onClientClose)
 
     let upstream: Response
@@ -631,7 +647,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
 
     const cleanup = (): void => {
       reply.raw.off('close', onClientClose)
-      activeCameraTeardowns.delete(abortSnapshot)
+      activeStreamTeardowns.delete(abortSnapshot)
     }
 
     function abortSnapshot(): void {
@@ -649,7 +665,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
       abortSnapshot()
     }
 
-    activeCameraTeardowns.add(abortSnapshot)
+    activeStreamTeardowns.add(abortSnapshot)
     reply.raw.on('close', onClientClose)
 
     try {
