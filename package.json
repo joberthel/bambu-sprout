@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
-    "build": "pnpm --filter @bambu-sprout/web build && pnpm --filter @bambu-sprout/api build",
+    "build": "pnpm --filter @bambu-sprout/web build && pnpm --filter @bambu-sprout/api build && pnpm --filter @bambu-sprout/slicer build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
