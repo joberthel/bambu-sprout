@@ -1,0 +1,2 @@
+streams:
+  bambu: rtsps://bblp:${BAMBU_ACCESS_CODE}@${BAMBU_IP}:322/streaming/live/1

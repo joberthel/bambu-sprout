@@ -1,0 +1,4 @@
+FROM alexxit/go2rtc:latest
+
+COPY go2rtc.yaml /etc/go2rtc.yaml
+CMD ["go2rtc", "-config", "/etc/go2rtc.yaml"]
