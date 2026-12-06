@@ -388,6 +388,26 @@ describe('registerShutdownHandlers', () => {
 
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(disconnect).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    expect(onExit).toHaveBeenCalledWith(1)
+
+    unregister()
+  })
+
+  it('still closes app and exits with code 1 when bridge.disconnect() throws', async () => {
+    const target = new EventEmitter()
+    const close = vi.fn().mockResolvedValue(undefined)
+    const disconnect = vi.fn(() => {
+      throw new Error('mqtt disconnect failed')
+    })
+    const onExit = vi.fn()
+
+    const unregister = registerShutdownHandlers({ close }, { disconnect }, { target, onExit })
+    target.emit('SIGINT')
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
     expect(onExit).toHaveBeenCalledWith(1)
 
     unregister()

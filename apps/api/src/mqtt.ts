@@ -67,14 +67,14 @@ interface RawLightReportEntry {
 
 interface RawPrintReport {
   gcode_state?: string
-  mc_percent?: number
-  mc_remaining_time?: number
-  layer_num?: number
-  total_layer_num?: number
-  nozzle_temper?: number
-  nozzle_target_temper?: number
-  bed_temper?: number
-  bed_target_temper?: number
+  mc_percent?: number | string
+  mc_remaining_time?: number | string
+  layer_num?: number | string
+  total_layer_num?: number | string
+  nozzle_temper?: number | string
+  nozzle_target_temper?: number | string
+  bed_temper?: number | string
+  bed_target_temper?: number | string
   chamber_temper?: number | string
   device?: {
     ctc?: {
@@ -93,7 +93,7 @@ interface RawPrintReport {
   big_fan1_speed?: string | number
   big_fan2_speed?: string | number
   spd_lvl?: number
-  stg_cur?: number
+  stg_cur?: number | string
   hms?: HmsRawEntry[]
   ams?: {
     ams?: Array<{
@@ -164,20 +164,26 @@ function parseChamberTemp(report: RawPrintReport, fallback: number): number {
 function parseChamberLight(lightsReport: RawLightReportEntry[] | undefined, fallback: boolean): boolean {
   if (!Array.isArray(lightsReport))
     return fallback
-  const entry = lightsReport.find(item => item.node === 'chamber_light')
+  const entry = lightsReport.find(item => item != null && typeof item === 'object' && item.node === 'chamber_light')
   if (!entry || typeof entry.mode !== 'string')
     return fallback
   return entry.mode.toLowerCase() === 'on'
 }
 
 function parseJobName(subtaskName: string | undefined, gcodeFile: string | undefined, fallback: string): string {
-  const trimmedSubtask = subtaskName?.trim()
-  if (trimmedSubtask)
+  if (subtaskName === undefined && gcodeFile === undefined)
+    return fallback
+  const trimmedSubtask = typeof subtaskName === 'string'
+    ? subtaskName.trim()
+    : ''
+  if (trimmedSubtask.length > 0)
     return trimmedSubtask
-  const trimmedGcode = gcodeFile?.trim()
-  if (trimmedGcode)
+  const trimmedGcode = typeof gcodeFile === 'string'
+    ? gcodeFile.trim()
+    : ''
+  if (trimmedGcode.length > 0)
     return trimmedGcode
-  return fallback
+  return ''
 }
 
 function parseStringField(raw: string | number | undefined, fallback: string): string {
@@ -198,11 +204,13 @@ function parseFanPercent(raw: string | number | undefined, fallback: number): nu
   const numeric = typeof raw === 'string'
     ? Number.parseInt(raw, 10)
     : raw
-  if (Number.isNaN(numeric))
+  if (!Number.isFinite(numeric))
     return fallback
+  if (numeric <= 0)
+    return 0
   if (numeric <= 15)
     return Math.round((numeric / 15) * 100)
-  return Math.max(0, Math.min(100, Math.round(numeric)))
+  return Math.min(100, Math.round(numeric))
 }
 
 function parseGcodeState(raw: string | undefined, fallback: GcodeState): GcodeState {
@@ -293,34 +301,32 @@ export class BambuBridge extends EventEmitter {
   }
 
   handleReportMessage(rawPayload: string): void {
-    let parsed: { print?: RawPrintReport }
+    let parsed: { print?: RawPrintReport } | null
     try {
-      parsed = JSON.parse(rawPayload) as { print?: RawPrintReport }
+      parsed = JSON.parse(rawPayload) as { print?: RawPrintReport } | null
     }
     catch {
       return
     }
 
-    const report = parsed.print
-    if (!report)
+    if (!parsed || typeof parsed !== 'object' || !parsed.print || typeof parsed.print !== 'object')
       return
 
-    const nextStageCurrent = typeof report.stg_cur === 'number' && Number.isFinite(report.stg_cur)
-      ? report.stg_cur
-      : this.state.stageCurrent
+    const report = parsed.print
+    const nextStageCurrent = parseFiniteNumber(report.stg_cur) ?? this.state.stageCurrent
 
     this.state = {
       ...this.state,
       updatedAt: new Date().toISOString(),
       gcodeState: parseGcodeState(report.gcode_state, this.state.gcodeState),
-      progressPercent: report.mc_percent ?? this.state.progressPercent,
-      remainingMinutes: report.mc_remaining_time ?? this.state.remainingMinutes,
-      layerNum: report.layer_num ?? this.state.layerNum,
-      totalLayerNum: report.total_layer_num ?? this.state.totalLayerNum,
-      nozzleTemp: report.nozzle_temper ?? this.state.nozzleTemp,
-      nozzleTargetTemp: report.nozzle_target_temper ?? this.state.nozzleTargetTemp,
-      bedTemp: report.bed_temper ?? this.state.bedTemp,
-      bedTargetTemp: report.bed_target_temper ?? this.state.bedTargetTemp,
+      progressPercent: parseFiniteNumber(report.mc_percent) ?? this.state.progressPercent,
+      remainingMinutes: parseFiniteNumber(report.mc_remaining_time) ?? this.state.remainingMinutes,
+      layerNum: parseFiniteNumber(report.layer_num) ?? this.state.layerNum,
+      totalLayerNum: parseFiniteNumber(report.total_layer_num) ?? this.state.totalLayerNum,
+      nozzleTemp: parseFiniteNumber(report.nozzle_temper) ?? this.state.nozzleTemp,
+      nozzleTargetTemp: parseFiniteNumber(report.nozzle_target_temper) ?? this.state.nozzleTargetTemp,
+      bedTemp: parseFiniteNumber(report.bed_temper) ?? this.state.bedTemp,
+      bedTargetTemp: parseFiniteNumber(report.bed_target_temper) ?? this.state.bedTargetTemp,
       chamberTemp: parseChamberTemp(report, this.state.chamberTemp),
       coolingFanSpeed: parseFanPercent(report.cooling_fan_speed, this.state.coolingFanSpeed),
       auxFanSpeed: parseFanPercent(report.big_fan1_speed, this.state.auxFanSpeed),
@@ -335,20 +341,22 @@ export class BambuBridge extends EventEmitter {
       nozzleType: parseStringField(report.nozzle_type, this.state.nozzleType),
       nozzleDiameter: parseStringField(report.nozzle_diameter, this.state.nozzleDiameter),
       wifiSignal: parseStringField(report.wifi_signal, this.state.wifiSignal),
-      hms: report.hms
+      hms: Array.isArray(report.hms)
         ? resolveHmsEntries(report.hms)
         : this.state.hms,
-      ams: report.ams?.ams
+      ams: Array.isArray(report.ams?.ams)
         ? report.ams.ams.map(unit => ({
             id: unit.id,
             humidity: unit.humidity,
             temp: unit.temp,
-            trays: (unit.tray ?? []).map(tray => ({
-              id: tray.id,
-              trayType: tray.tray_type,
-              trayColor: tray.tray_color,
-              remain: tray.remain,
-            })),
+            trays: Array.isArray(unit.tray)
+              ? unit.tray.map(tray => ({
+                  id: tray.id,
+                  trayType: tray.tray_type,
+                  trayColor: tray.tray_color,
+                  remain: tray.remain,
+                }))
+              : [],
           }))
         : this.state.ams,
     }

@@ -79,14 +79,23 @@ export function registerShutdownHandlers(
     if (shuttingDown)
       return
     shuttingDown = true
+    let failed = false
+
     try {
       bridge.disconnect()
-      await app.close()
-      onExit(0)
     }
     catch {
-      onExit(1)
+      failed = true
     }
+
+    try {
+      await app.close()
+    }
+    catch {
+      failed = true
+    }
+
+    onExit(failed ? 1 : 0)
   }
 
   const handleSignal = (): void => {
@@ -153,30 +162,49 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const sockets = new Set<WebSocket>()
   const socketAlive = new Map<WebSocket, boolean>()
 
+  const cleanupSocket = (socket: WebSocket): void => {
+    sockets.delete(socket)
+    socketAlive.delete(socket)
+  }
+
+  const safeSend = (socket: WebSocket, payload: string): void => {
+    if (socket.readyState !== 1)
+      return
+    try {
+      socket.send(payload)
+    }
+    catch {
+      cleanupSocket(socket)
+    }
+  }
+
   await app.register(fastifyWebsocket)
 
   const heartbeatTimer = setInterval(() => {
     for (const socket of sockets) {
       if (socketAlive.get(socket) === false) {
-        sockets.delete(socket)
-        socketAlive.delete(socket)
+        cleanupSocket(socket)
         socket.terminate()
         continue
       }
 
       socketAlive.set(socket, false)
-      if (socket.readyState === 1)
-        socket.ping()
+      if (socket.readyState === 1) {
+        try {
+          socket.ping()
+        }
+        catch {
+          cleanupSocket(socket)
+        }
+      }
     }
   }, wsHeartbeatMs)
   heartbeatTimer.unref()
 
   const handleStateUpdate = (state: PrinterState): void => {
     const payload = JSON.stringify({ type: 'state', data: state })
-    for (const socket of sockets) {
-      if (socket.readyState === 1)
-        socket.send(payload)
-    }
+    for (const socket of sockets)
+      safeSend(socket, payload)
   }
 
   options.bridge.on('state', handleStateUpdate)
@@ -278,10 +306,19 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     socketAlive.set(socket, true)
 
     socket.on('pong', () => {
-      socketAlive.set(socket, true)
+      if (sockets.has(socket))
+        socketAlive.set(socket, true)
     })
 
-    socket.send(JSON.stringify({
+    socket.on('close', () => {
+      cleanupSocket(socket)
+    })
+
+    socket.on('error', () => {
+      cleanupSocket(socket)
+    })
+
+    safeSend(socket, JSON.stringify({
       type: 'state',
       data: options.bridge.getState(),
       meta: {
@@ -289,11 +326,6 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         mock,
       },
     }))
-
-    socket.on('close', () => {
-      sockets.delete(socket)
-      socketAlive.delete(socket)
-    })
   })
 
   if (options.publicDir && existsSync(options.publicDir)) {

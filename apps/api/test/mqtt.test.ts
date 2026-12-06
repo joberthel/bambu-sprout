@@ -253,7 +253,7 @@ describe('bambuBridge', () => {
     expect(state.stageCurrent).toBe(13)
     expect(state.stageLabel).toBe('Homing Toolhead')
 
-    // Zero nested chamber temp is respected and partial reports preserve previous values
+    // Zero nested chamber temp is respected and partial reports omitting job fields preserve previous values
     bridge.handleReportMessage(JSON.stringify({
       print: {
         chamber_temper: 29,
@@ -267,8 +267,6 @@ describe('bambuBridge', () => {
         lights_report: [
           { node: 'work_light', mode: 'on' },
         ],
-        subtask_name: '',
-        gcode_file: '',
         nozzle_type: '   ',
         stg_cur: 99,
       },
@@ -281,5 +279,130 @@ describe('bambuBridge', () => {
     expect(state.nozzleType).toBe('hardened_steel')
     expect(state.stageCurrent).toBe(99)
     expect(state.stageLabel).toBe('Stage 99')
+
+    // Explicit empty strings clear jobName
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        subtask_name: '',
+        gcode_file: '',
+      },
+    }))
+
+    state = bridge.getState()
+    expect(state.jobName).toBe('')
+  })
+
+  it('hardens report parsing against malformed payloads, bad lights entries, non-numeric temps, and negative fan values', () => {
+    const fakeClient = new FakeMqttClient()
+    const bridge = new BambuBridge(
+      { ip: '192.168.1.42', serial: 'P2S002', accessCode: '12345678' },
+      () => fakeClient as unknown as MqttClient,
+    )
+
+    // Seed valid state
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        mc_percent: 55,
+        mc_remaining_time: 24,
+        layer_num: 10,
+        total_layer_num: 100,
+        nozzle_temper: 215.5,
+        nozzle_target_temper: 220,
+        bed_temper: 60,
+        bed_target_temper: 60,
+        cooling_fan_speed: 80,
+        big_fan1_speed: 60,
+        big_fan2_speed: 40,
+        stg_cur: 1,
+        lights_report: [
+          { node: 'chamber_light', mode: 'on' },
+        ],
+        hms: [
+          { attr: 0x07002000, code: 0x00020001 },
+        ],
+        ams: {
+          ams: [
+            {
+              id: '0',
+              tray: [
+                { id: '0', tray_type: 'PLA' },
+              ],
+            },
+          ],
+        },
+      },
+    }))
+
+    const stateSpy = vi.fn()
+    bridge.on('state', stateSpy)
+
+    // Null, primitive, and non-object print payloads are ignored without throwing
+    expect(() => bridge.handleReportMessage('null')).not.toThrow()
+    expect(() => bridge.handleReportMessage('42')).not.toThrow()
+    expect(() => bridge.handleReportMessage('"text"')).not.toThrow()
+    expect(() => bridge.handleReportMessage(JSON.stringify({ print: null }))).not.toThrow()
+    expect(() => bridge.handleReportMessage(JSON.stringify({ print: 'invalid' }))).not.toThrow()
+    expect(stateSpy).not.toHaveBeenCalled()
+
+    // Malformed nested fields, non-numeric temps/counters, and negative fan speeds
+    expect(() => bridge.handleReportMessage(JSON.stringify({
+      print: {
+        mc_percent: 'not-a-number',
+        mc_remaining_time: null,
+        layer_num: '',
+        total_layer_num: {},
+        nozzle_temper: 'NaN',
+        nozzle_target_temper: false,
+        bed_temper: 'hot',
+        bed_target_temper: null,
+        stg_cur: 'invalid',
+        cooling_fan_speed: -5,
+        big_fan1_speed: '-12',
+        big_fan2_speed: null,
+        lights_report: [
+          null,
+          'bad-entry',
+          { node: 'chamber_light', mode: 123 },
+        ],
+        hms: 'not-an-array',
+        ams: { ams: 'not-an-array' },
+      },
+    }))).not.toThrow()
+
+    const state = bridge.getState()
+    expect(state.progressPercent).toBe(55)
+    expect(state.remainingMinutes).toBe(24)
+    expect(state.layerNum).toBe(10)
+    expect(state.totalLayerNum).toBe(100)
+    expect(state.nozzleTemp).toBe(215.5)
+    expect(state.nozzleTargetTemp).toBe(220)
+    expect(state.bedTemp).toBe(60)
+    expect(state.bedTargetTemp).toBe(60)
+    expect(state.stageCurrent).toBe(1)
+    expect(state.coolingFanSpeed).toBe(0)
+    expect(state.auxFanSpeed).toBe(0)
+    expect(state.chamberFanSpeed).toBe(40)
+    expect(state.chamberLightOn).toBe(true)
+    expect(state.hms).toHaveLength(1)
+    expect(state.ams).toHaveLength(1)
+
+    // Non-array unit.tray defaults safely to empty trays
+    bridge.handleReportMessage(JSON.stringify({
+      print: {
+        ams: {
+          ams: [
+            { id: '1', tray: 'invalid' },
+          ],
+        },
+      },
+    }))
+    expect(bridge.getState().ams).toEqual([
+      {
+        id: '1',
+        humidity: undefined,
+        temp: undefined,
+        trays: [],
+      },
+    ])
   })
 })
