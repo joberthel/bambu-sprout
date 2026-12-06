@@ -2,7 +2,6 @@ services:
   go2rtc:
     image: alexxit/go2rtc:latest
     container_name: bambu-go2rtc
-    network_mode: host
     restart: unless-stopped
     environment:
       GO2RTC_STREAMS_BAMBU: 'rtsps://bblp:${BAMBU_ACCESS_CODE}@${BAMBU_IP}:322/streaming/live/1'
@@ -12,7 +11,6 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: bambu-sprout
-    network_mode: host
     restart: unless-stopped
     depends_on:
       - go2rtc
