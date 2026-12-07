@@ -229,4 +229,61 @@ describe('printerStorageClient', () => {
     await storage.uploadPrintFile(makeOptions())
     expect(usb.uploadPrintFile).toHaveBeenCalledTimes(2)
   })
+
+  it('routes downloadPrintFile by explicit storage, falls back internal -> usb, and handles errors and aborts', async () => {
+    const internalBytes = Buffer.from('internal-3mf')
+    const usbBytes = Buffer.from('usb-3mf')
+
+    const internal = createMockSource({
+      downloadPrintFile: vi.fn(async (filePath: string) => {
+        if (filePath === 'internal.3mf')
+          return internalBytes
+        if (filePath === 'transport_err.3mf')
+          throw new Error('tunnel reset')
+        throw new FtpsNotFoundError(filePath)
+      }),
+    })
+    const usb = createMockSource({
+      downloadPrintFile: vi.fn(async (filePath: string) => {
+        if (filePath === 'usb.3mf')
+          return usbBytes
+        if (filePath === 'usb_err.3mf')
+          throw new Error('ftps timeout')
+        throw new FtpsNotFoundError(filePath)
+      }),
+    })
+
+    const storage = new PrinterStorageClient({ internal, usb })
+
+    await expect(storage.downloadPrintFile('../bad.3mf')).rejects.toThrow('Invalid print file path')
+
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('Cancelled'))
+    await expect(storage.downloadPrintFile('/internal.3mf', { signal: preAborted.signal })).rejects.toThrow('Cancelled')
+
+    expect(await storage.downloadPrintFile('/internal.3mf', { storage: 'internal' })).toEqual(internalBytes)
+    expect(await storage.downloadPrintFile('/usb.3mf', { storage: 'usb' })).toEqual(usbBytes)
+    expect(await storage.downloadPrintFile('/usb.3mf')).toEqual(usbBytes)
+
+    await expect(storage.downloadPrintFile('/missing.3mf')).rejects.toBeInstanceOf(FtpsNotFoundError)
+    await expect(storage.downloadPrintFile('/transport_err.3mf')).rejects.toThrow('tunnel reset')
+    await expect(storage.downloadPrintFile('/usb_err.3mf')).rejects.toThrow('ftps timeout')
+
+    const midAbort = new AbortController()
+    vi.mocked(internal.downloadPrintFile!).mockImplementationOnce(async () => {
+      midAbort.abort(new Error('Client gone'))
+      throw new Error('Client gone')
+    })
+    const usbCallsBeforeAbort = vi.mocked(usb.downloadPrintFile!).mock.calls.length
+    await expect(storage.downloadPrintFile('/usb.3mf', { signal: midAbort.signal })).rejects.toThrow('Client gone')
+    expect(vi.mocked(usb.downloadPrintFile!).mock.calls.length).toBe(usbCallsBeforeAbort)
+
+    const unsupportedStorage = new PrinterStorageClient({
+      internal: createMockSource(),
+      usb: createMockSource(),
+    })
+    await expect(unsupportedStorage.downloadPrintFile('/internal.3mf', { storage: 'internal' })).rejects.toThrow(
+      'Print file download is not supported by storage backend',
+    )
+  })
 })
