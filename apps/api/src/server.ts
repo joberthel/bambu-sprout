@@ -30,8 +30,10 @@ import { BambuTunnelClient } from './tunnel.js'
 
 export interface BridgeLike {
   getState: () => PrinterState
-  on: (event: 'state', listener: (state: PrinterState) => void) => unknown
-  off: (event: 'state', listener: (state: PrinterState) => void) => unknown
+  on: ((event: 'state', listener: (state: PrinterState) => void) => unknown)
+    & ((event: 'error', listener: (error: Error) => void) => unknown)
+  off: ((event: 'state', listener: (state: PrinterState) => void) => unknown)
+    & ((event: 'error', listener: (error: Error) => void) => unknown)
   pause: () => void
   resume: () => void
   stop: () => void
@@ -486,7 +488,12 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     void pushService.handleStateUpdate(state)
   }
 
+  const handleBridgeError = (err: Error): void => {
+    app.log.warn({ err }, 'Printer MQTT bridge error')
+  }
+
   options.bridge.on('state', handleStateUpdate)
+  options.bridge.on('error', handleBridgeError)
   app.addHook('preClose', async () => {
     const teardowns = [...activeStreamTeardowns]
     activeStreamTeardowns.clear()
@@ -497,6 +504,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.addHook('onClose', async () => {
     clearInterval(heartbeatTimer)
     options.bridge.off('state', handleStateUpdate)
+    options.bridge.off('error', handleBridgeError)
     for (const socket of sockets)
       socket.close()
     sockets.clear()

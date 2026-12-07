@@ -791,16 +791,35 @@ async function runSlice(): Promise<void> {
     let job = await res.json() as SliceJobView
     activeJob.value = job
 
+    let consecutivePollErrors = 0
     while (job.status === 'queued' || job.status === 'slicing') {
       await new Promise(resolve => setTimeout(resolve, 600))
       if (controller.signal.aborted)
         return
-      const pollRes = await fetch(`/api/slicer/jobs/${encodeURIComponent(job.id)}`, {
-        signal: controller.signal,
-        cache: 'no-store',
-      })
-      if (!pollRes.ok)
+      let pollRes: Response
+      try {
+        pollRes = await fetch(`/api/slicer/jobs/${encodeURIComponent(job.id)}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+      }
+      catch (pollErr) {
+        if (controller.signal.aborted)
+          return
+        if (consecutivePollErrors < 5) {
+          consecutivePollErrors += 1
+          continue
+        }
+        throw pollErr
+      }
+      if (!pollRes.ok) {
+        if (pollRes.status >= 500 && consecutivePollErrors < 5) {
+          consecutivePollErrors += 1
+          continue
+        }
         throw new Error(t('slicer.errors.pollSliceFailed', { status: pollRes.status }))
+      }
+      consecutivePollErrors = 0
       job = await pollRes.json() as SliceJobView
       activeJob.value = job
     }
