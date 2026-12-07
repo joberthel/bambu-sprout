@@ -1,9 +1,10 @@
 import type { AccessOptions, FileInfo } from 'basic-ftp'
 import type { Readable, Writable } from 'node:stream'
 import type { StorageSource } from './mqtt.js'
-import { PassThrough } from 'node:stream'
+import { Buffer } from 'node:buffer'
+import { Writable as NodeWritable, PassThrough } from 'node:stream'
 import { Client } from 'basic-ftp'
-import { isValidPrintFilename } from './mqtt.js'
+import { isValidPrintFilename, normalizePrintFilePath } from './mqtt.js'
 
 export { isValidPrintFilename }
 export type { StorageSource }
@@ -48,6 +49,12 @@ export interface UploadPrintFileOptions {
   openStream: () => Readable
 }
 
+export interface DownloadPrintFileOptions {
+  storage?: StorageSource
+  signal?: AbortSignal
+  maxBytes?: number
+}
+
 export class FtpsNotFoundError extends Error {
   readonly code = 550
 
@@ -63,6 +70,7 @@ export const DEFAULT_TIMELAPSE_DIRECTORY = '/timelapse'
 const DEFAULT_FTPS_PORT = 990
 const DEFAULT_FTPS_TIMEOUT_MS = 15_000
 const DEFAULT_STREAM_STALL_TIMEOUT_MS = 15_000
+const DEFAULT_MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024
 const PRINT_FILE_PATTERN = /\.(?:3mf|gcode)$/i
 const TIMELAPSE_FILENAME_PATTERN = /^[\w.-]+\.mp4$/
 
@@ -210,6 +218,52 @@ export class BambuFtpsClient {
         throw err
       }
     })
+  }
+
+  async downloadPrintFile(
+    filePath: string,
+    options: DownloadPrintFileOptions = {},
+  ): Promise<Buffer> {
+    const normalizedPath = normalizePrintFilePath(filePath)
+    if (!normalizedPath)
+      throw new Error('Invalid print file path')
+    if (options.signal?.aborted)
+      throw createAbortError(options.signal)
+
+    const maxBytes = options.maxBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES
+    const remotePath = `/${normalizedPath}`
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+
+    const destination = new NodeWritable({
+      write(chunk, _encoding, callback) {
+        const buf = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(chunk)
+        totalBytes += buf.length
+        if (totalBytes > maxBytes) {
+          callback(new Error(`Downloaded file exceeds maximum allowed size (${maxBytes} bytes)`))
+          return
+        }
+        chunks.push(buf)
+        callback()
+      },
+    })
+
+    await this.withClient(async (client) => {
+      if (options.signal?.aborted)
+        throw createAbortError(options.signal)
+      try {
+        await client.downloadTo(destination, remotePath)
+      }
+      catch (err) {
+        if (isFtpNotFoundError(err))
+          throw new FtpsNotFoundError(filePath)
+        throw err
+      }
+    })
+
+    return Buffer.concat(chunks)
   }
 
   async uploadPrintFile(options: UploadPrintFileOptions): Promise<PrinterFile> {

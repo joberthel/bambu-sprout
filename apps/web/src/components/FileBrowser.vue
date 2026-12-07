@@ -18,6 +18,7 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -25,7 +26,6 @@ import {
   Card,
   CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
@@ -40,8 +40,16 @@ import {
 } from '@/components/ui/drawer'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationNext,
+  PaginationPrevious,
+} from '@/components/ui/pagination'
 import { Progress } from '@/components/ui/progress'
-import { Switch } from '@/components/ui/switch'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import UploadPrintDrawer from '@/components/UploadPrintDrawer.vue'
@@ -86,25 +94,22 @@ const props = withDefaults(defineProps<{
 })
 
 const FEEDBACK_DISMISS_MS = 6_000
+const ITEMS_PER_PAGE = 12
 
 const baseId = useId()
 const searchInputId = `${baseId}-search`
-const plateInputId = `${baseId}-plate`
-const plateErrorId = `${baseId}-plate-error`
-const bedLevelingId = `${baseId}-bed-leveling`
-const flowCalibrationId = `${baseId}-flow-calibration`
-const recordTimelapseId = `${baseId}-record-timelapse`
-const useAmsId = `${baseId}-use-ams`
 
 const activeTab = ref<ActiveTab>('prints')
 const storageFilter = ref<StorageFilter>('all')
 const searchQuery = ref('')
+const currentPage = ref(1)
 const prints = ref<PrinterFile[]>([])
 const timelapses = ref<PrinterFile[]>([])
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 const previewKey = ref<string | null>(null)
 const previewVideoEl = ref<HTMLVideoElement | null>(null)
+const failedThumbnails = ref<Record<string, boolean>>({})
 
 // Remote print modal state
 const selectedPrintFile = ref<PrinterFile | null>(null)
@@ -221,6 +226,26 @@ const filteredTimelapses = computed(() => {
   })
 })
 
+const activeFilteredCount = computed(() =>
+  activeTab.value === 'prints'
+    ? filteredPrints.value.length
+    : filteredTimelapses.value.length,
+)
+
+const totalPages = computed(() =>
+  Math.max(1, Math.ceil(activeFilteredCount.value / ITEMS_PER_PAGE)),
+)
+
+const paginatedPrints = computed(() => {
+  const start = (currentPage.value - 1) * ITEMS_PER_PAGE
+  return filteredPrints.value.slice(start, start + ITEMS_PER_PAGE)
+})
+
+const paginatedTimelapses = computed(() => {
+  const start = (currentPage.value - 1) * ITEMS_PER_PAGE
+  return filteredTimelapses.value.slice(start, start + ITEMS_PER_PAGE)
+})
+
 function formatStorageSummary(pool: StoragePoolState, unavailableLabel: string): string {
   if (!pool.available)
     return unavailableLabel
@@ -257,6 +282,24 @@ function getFolderLabel(file: PrinterFile): string {
 
 function fileItemKey(file: PrinterFile): string {
   return `${file.storage}:${file.path}`
+}
+
+function isThreeMfFile(file: PrinterFile): boolean {
+  return /\.3mf$/i.test(file.name)
+}
+
+function printThumbnailUrl(file: PrinterFile): string {
+  return `/api/printer/files/thumbnail?path=${encodeURIComponent(file.path)}&storage=${encodeURIComponent(file.storage)}`
+}
+
+function markThumbnailFailed(file: PrinterFile): void {
+  const key = fileItemKey(file)
+  if (!failedThumbnails.value[key]) {
+    failedThumbnails.value = {
+      ...failedThumbnails.value,
+      [key]: true,
+    }
+  }
 }
 
 function timelapseKey(file: PrinterFile): string {
@@ -357,6 +400,7 @@ async function refresh(): Promise<void> {
       throw new Error(msg)
     }
     const data = await response.json() as FilesResponse
+    failedThumbnails.value = {}
     prints.value = Array.isArray(data.prints)
       ? data.prints
           .map(entry => normalizeFileEntry(entry))
@@ -534,6 +578,22 @@ watch(filteredTimelapses, (visibleFiles) => {
   }
 })
 
+watch([searchQuery, storageFilter, activeTab], () => {
+  teardownPreviewVideo()
+  previewKey.value = null
+  currentPage.value = 1
+})
+
+watch(currentPage, () => {
+  teardownPreviewVideo()
+  previewKey.value = null
+})
+
+watch(totalPages, (maxPage) => {
+  if (currentPage.value > maxPage)
+    currentPage.value = maxPage
+})
+
 watch(
   () => props.hasAms,
   (nextHasAms) => {
@@ -557,13 +617,10 @@ onBeforeUnmount(() => {
 
 <template>
   <Card class="gap-3">
-    <CardHeader class="gap-1">
+    <CardHeader class="items-center gap-1">
       <CardTitle class="text-sm font-semibold">
         Printer Storage
       </CardTitle>
-      <CardDescription class="text-[11px]">
-        Internal Storage &amp; USB Stick models and timelapses
-      </CardDescription>
       <CardAction class="flex shrink-0 items-center gap-1.5">
         <Button
           size="sm"
@@ -590,16 +647,16 @@ onBeforeUnmount(() => {
     </CardHeader>
 
     <CardContent class="space-y-3">
-      <!-- Storage Capacity Strip -->
-      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <div class="rounded-lg border border-border bg-muted/40 px-3 py-2">
-          <div class="flex items-center justify-between gap-2 text-xs">
+      <!-- Compact Storage Capacity Strip -->
+      <div class="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        <div class="rounded-lg border border-border bg-muted/40 px-2.5 py-1.5">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="flex items-center gap-1.5 font-medium text-foreground">
-              <HardDrive class="size-3.5 text-sky-400" aria-hidden="true" />
-              <span>Internal Storage</span>
+              <HardDrive class="size-3 text-sky-400" aria-hidden="true" />
+              <span>Internal</span>
             </span>
             <span
-              class="truncate text-[11px] tabular-nums"
+              class="truncate tabular-nums"
               :class="storage.internal.available ? 'text-foreground/85' : 'text-muted-foreground'"
             >
               {{ formatStorageSummary(storage.internal, 'Unavailable') }}
@@ -609,18 +666,18 @@ onBeforeUnmount(() => {
             v-if="storage.internal.available && storage.internal.totalKb > 0"
             :model-value="getStorageUsedPercent(storage.internal)"
             aria-label="Internal storage used"
-            class="mt-1.5 h-1.5 **:data-[slot=progress-indicator]:bg-sky-400"
+            class="mt-1 h-1 **:data-[slot=progress-indicator]:bg-sky-400"
           />
         </div>
 
-        <div class="rounded-lg border border-border bg-muted/40 px-3 py-2">
-          <div class="flex items-center justify-between gap-2 text-xs">
+        <div class="rounded-lg border border-border bg-muted/40 px-2.5 py-1.5">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="flex items-center gap-1.5 font-medium text-foreground">
-              <Usb class="size-3.5 text-emerald-400" aria-hidden="true" />
-              <span>USB Stick</span>
+              <Usb class="size-3 text-emerald-400" aria-hidden="true" />
+              <span>USB</span>
             </span>
             <span
-              class="truncate text-[11px] tabular-nums"
+              class="truncate tabular-nums"
               :class="storage.usb.available ? 'text-foreground/85' : 'text-muted-foreground'"
             >
               {{ formatStorageSummary(storage.usb, 'Not inserted') }}
@@ -630,7 +687,7 @@ onBeforeUnmount(() => {
             v-if="storage.usb.available && storage.usb.totalKb > 0"
             :model-value="getStorageUsedPercent(storage.usb)"
             aria-label="USB stick storage used"
-            class="mt-1.5 h-1.5 **:data-[slot=progress-indicator]:bg-emerald-400"
+            class="mt-1 h-1 **:data-[slot=progress-indicator]:bg-emerald-400"
           />
         </div>
       </div>
@@ -755,8 +812,24 @@ onBeforeUnmount(() => {
 
         <!-- Prints Tab -->
         <TabsContent value="prints">
+          <ul v-if="loading && prints.length === 0" class="divide-y divide-border" aria-label="Loading print files">
+            <li
+              v-for="n in 4"
+              :key="`print-skeleton-${n}`"
+              class="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0"
+            >
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <Skeleton class="size-12 shrink-0 rounded-lg" />
+                <div class="min-w-0 flex-1 space-y-2">
+                  <Skeleton class="h-3.5 w-3/5" />
+                  <Skeleton class="h-3 w-2/5" />
+                </div>
+              </div>
+              <Skeleton class="h-8 w-16 shrink-0 rounded-md" />
+            </li>
+          </ul>
           <p
-            v-if="!loadError && !loading && prints.length === 0"
+            v-else-if="!loadError && !loading && prints.length === 0"
             class="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground"
           >
             No .3mf or .gcode files found on printer storage.
@@ -770,51 +843,68 @@ onBeforeUnmount(() => {
               : `No print files found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
           </p>
 
-          <ul v-else-if="filteredPrints.length > 0" class="divide-y divide-border">
+          <ul v-else-if="paginatedPrints.length > 0" class="divide-y divide-border">
             <li
-              v-for="file in filteredPrints"
+              v-for="file in paginatedPrints"
               :key="fileItemKey(file)"
               class="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0"
             >
-              <div class="min-w-0 flex-1 space-y-1">
-                <div class="flex items-center gap-1.5">
-                  <FileBox class="size-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
-                  <span
-                    class="truncate text-xs font-medium text-foreground"
-                    :title="file.name"
+              <div class="flex min-w-0 flex-1 items-center gap-3">
+                <div class="flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-muted/50">
+                  <img
+                    v-if="isThreeMfFile(file) && !failedThumbnails[fileItemKey(file)]"
+                    :src="printThumbnailUrl(file)"
+                    :alt="`${file.name} thumbnail`"
+                    loading="lazy"
+                    class="size-full object-cover"
+                    @error="markThumbnailFailed(file)"
                   >
-                    {{ file.name }}
-                  </span>
+                  <FileBox
+                    v-else
+                    class="size-5 text-emerald-500 dark:text-emerald-400"
+                    aria-hidden="true"
+                  />
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <Badge
-                    variant="outline"
-                    class="h-auto px-1.5 py-0 text-[10px] font-medium"
-                    :class="file.storage === 'internal'
-                      ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-300'
-                      : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'"
-                  >
-                    <HardDrive v-if="file.storage === 'internal'" class="size-2.5" aria-hidden="true" />
-                    <Usb v-else class="size-2.5" aria-hidden="true" />
-                    <span>{{ getStorageLabel(file.storage) }}</span>
-                  </Badge>
-                  <Badge
-                    variant="outline"
-                    class="h-auto px-1.5 py-0 text-[10px] font-normal text-muted-foreground"
-                    :title="file.path"
-                  >
-                    <Folder class="size-2.5" aria-hidden="true" />
-                    <span>{{ getFolderLabel(file) }}</span>
-                  </Badge>
-                  <Badge
-                    variant="secondary"
-                    class="h-auto px-1.5 py-0 text-[10px] font-medium"
-                  >
-                    {{ getExtensionBadge(file.name) }}
-                  </Badge>
-                  <span class="tabular-nums text-muted-foreground">
-                    {{ formatFileSize(file.size) }}
-                  </span>
+
+                <div class="min-w-0 flex-1 space-y-1">
+                  <div class="flex items-center gap-1.5">
+                    <span
+                      class="truncate text-xs font-medium text-foreground"
+                      :title="file.name"
+                    >
+                      {{ file.name }}
+                    </span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <Badge
+                      variant="outline"
+                      class="h-auto px-1.5 py-0 text-[10px] font-medium"
+                      :class="file.storage === 'internal'
+                        ? 'border-sky-500/30 bg-sky-500/10 text-sky-600 dark:text-sky-300'
+                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'"
+                    >
+                      <HardDrive v-if="file.storage === 'internal'" class="size-2.5" aria-hidden="true" />
+                      <Usb v-else class="size-2.5" aria-hidden="true" />
+                      <span>{{ getStorageLabel(file.storage) }}</span>
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      class="h-auto px-1.5 py-0 text-[10px] font-normal text-muted-foreground"
+                      :title="file.path"
+                    >
+                      <Folder class="size-2.5" aria-hidden="true" />
+                      <span>{{ getFolderLabel(file) }}</span>
+                    </Badge>
+                    <Badge
+                      variant="secondary"
+                      class="h-auto px-1.5 py-0 text-[10px] font-medium"
+                    >
+                      {{ getExtensionBadge(file.name) }}
+                    </Badge>
+                    <span class="tabular-nums text-muted-foreground">
+                      {{ formatFileSize(file.size) }}
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -843,8 +933,25 @@ onBeforeUnmount(() => {
 
         <!-- Timelapses Tab -->
         <TabsContent value="timelapses">
+          <div
+            v-if="loading && timelapses.length === 0"
+            class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            aria-label="Loading timelapses"
+          >
+            <div
+              v-for="n in 2"
+              :key="`timelapse-skeleton-${n}`"
+              class="overflow-hidden rounded-xl border border-border bg-card"
+            >
+              <Skeleton class="aspect-video w-full rounded-none" />
+              <div class="space-y-2 p-3">
+                <Skeleton class="h-3.5 w-3/4" />
+                <Skeleton class="h-3 w-1/3" />
+              </div>
+            </div>
+          </div>
           <p
-            v-if="!loadError && !loading && timelapses.length === 0"
+            v-else-if="!loadError && !loading && timelapses.length === 0"
             class="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground"
           >
             No timelapse videos found on printer storage.
@@ -858,14 +965,47 @@ onBeforeUnmount(() => {
               : `No timelapses found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
           </p>
 
-          <ul v-else-if="filteredTimelapses.length > 0" class="divide-y divide-border">
+          <ul v-else-if="paginatedTimelapses.length > 0" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <li
-              v-for="file in filteredTimelapses"
+              v-for="file in paginatedTimelapses"
               :key="fileItemKey(file)"
-              class="space-y-2.5 py-2.5 first:pt-1 last:pb-0"
+              class="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
             >
-              <div class="flex items-center justify-between gap-2">
-                <div class="min-w-0 flex-1 space-y-1">
+              <div class="relative aspect-video overflow-hidden bg-black/90">
+                <video
+                  v-if="previewKey === timelapseKey(file)"
+                  :ref="el => setPreviewVideoRef(timelapseKey(file), el)"
+                  controls
+                  playsinline
+                  preload="metadata"
+                  :src="timelapsePreviewUrl(file)"
+                  :aria-label="`Timelapse preview: ${file.name}`"
+                  class="size-full bg-black object-contain"
+                />
+                <template v-else>
+                  <video
+                    preload="metadata"
+                    muted
+                    playsinline
+                    :src="`${timelapsePreviewUrl(file)}#t=0.5`"
+                    aria-hidden="true"
+                    class="size-full object-cover opacity-90"
+                  />
+                  <button
+                    type="button"
+                    :aria-label="`Preview ${file.name}`"
+                    class="absolute inset-0 flex items-center justify-center bg-black/25 transition-colors hover:bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    @click="togglePreview(file)"
+                  >
+                    <span class="flex size-10 items-center justify-center rounded-full bg-background/90 text-foreground shadow-sm">
+                      <Play class="size-4 translate-x-0.5" />
+                    </span>
+                  </button>
+                </template>
+              </div>
+
+              <div class="flex flex-1 flex-col justify-between gap-2.5 p-3">
+                <div class="space-y-1">
                   <div class="flex items-center gap-1.5">
                     <Film class="size-3.5 shrink-0 text-sky-500 dark:text-sky-400" />
                     <span
@@ -893,13 +1033,13 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <div class="flex shrink-0 items-center gap-1.5">
+                <div class="flex items-center gap-1.5">
                   <Button
                     size="sm"
                     :variant="previewKey === timelapseKey(file) ? 'default' : 'secondary'"
                     :aria-expanded="previewKey === timelapseKey(file)"
                     :aria-label="previewKey === timelapseKey(file) ? `Hide preview for ${file.name}` : `Preview ${file.name}`"
-                    class="h-8 gap-1 px-2.5 text-xs"
+                    class="h-8 flex-1 gap-1 px-2.5 text-xs"
                     @click="togglePreview(file)"
                   >
                     <Play v-if="previewKey !== timelapseKey(file)" class="size-3" />
@@ -913,31 +1053,43 @@ onBeforeUnmount(() => {
                     variant="secondary"
                     size="sm"
                     :aria-label="`Download ${file.name}`"
-                    class="h-8 gap-1 px-2.5 text-xs"
+                    class="h-8 flex-1 gap-1 px-2.5 text-xs"
                   >
                     <Download class="size-3" />
                     <span>Download</span>
                   </Button>
                 </div>
               </div>
-
-              <div
-                v-if="previewKey === timelapseKey(file)"
-                class="overflow-hidden rounded-xl border border-border bg-black"
-              >
-                <video
-                  :ref="el => setPreviewVideoRef(timelapseKey(file), el)"
-                  controls
-                  playsinline
-                  preload="metadata"
-                  :src="timelapsePreviewUrl(file)"
-                  :aria-label="`Timelapse preview: ${file.name}`"
-                  class="aspect-video w-full bg-black"
-                />
-              </div>
             </li>
           </ul>
         </TabsContent>
+
+        <Pagination
+          v-if="totalPages > 1"
+          v-slot="{ page }"
+          :page="currentPage"
+          :total="activeFilteredCount"
+          :items-per-page="ITEMS_PER_PAGE"
+          :sibling-count="1"
+          show-edges
+          class="pt-1"
+          @update:page="currentPage = $event"
+        >
+          <PaginationContent v-slot="{ items }">
+            <PaginationPrevious />
+            <template v-for="(item, index) in items" :key="index">
+              <PaginationItem
+                v-if="item.type === 'page'"
+                :value="item.value"
+                :is-active="item.value === page"
+              >
+                {{ item.value }}
+              </PaginationItem>
+              <PaginationEllipsis v-else :index="index" />
+            </template>
+            <PaginationNext />
+          </PaginationContent>
+        </Pagination>
       </Tabs>
     </CardContent>
 
@@ -982,87 +1134,17 @@ onBeforeUnmount(() => {
               </span>
             </div>
 
-            <div v-if="isSelectedThreeMf" class="space-y-1.5 rounded-xl border border-border bg-muted/30 px-3 py-2.5">
-              <div class="flex items-center justify-between gap-3">
-                <div>
-                  <Label :for="plateInputId" class="text-xs font-medium text-foreground">
-                    Build Plate
-                  </Label>
-                  <p class="text-[11px] text-muted-foreground">
-                    Plate index inside the .3mf project (1–32)
-                  </p>
-                </div>
-                <Input
-                  :id="plateInputId"
-                  v-model="plateNumber"
-                  type="number"
-                  inputmode="numeric"
-                  min="1"
-                  max="32"
-                  step="1"
-                  :disabled="startingPrint"
-                  :aria-invalid="plateValidationError ? 'true' : undefined"
-                  :aria-describedby="plateValidationError ? plateErrorId : undefined"
-                  class="h-9 w-20 text-center text-xs font-semibold tabular-nums md:text-xs"
-                />
-              </div>
-              <p
-                v-if="plateValidationError"
-                :id="plateErrorId"
-                role="alert"
-                class="text-[11px] text-destructive"
-              >
-                {{ plateValidationError }}
-              </p>
-            </div>
-
-            <div class="space-y-2">
-              <Label
-                :for="bedLevelingId"
-                class="cursor-pointer justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3 py-2.5"
-              >
-                <div class="space-y-0.5">
-                  <span class="block text-xs font-medium text-foreground">Auto Bed Leveling</span>
-                  <span class="block text-[11px] font-normal text-muted-foreground">Probe bed mesh before starting</span>
-                </div>
-                <Switch :id="bedLevelingId" v-model="bedLeveling" :disabled="startingPrint" />
-              </Label>
-
-              <Label
-                :for="flowCalibrationId"
-                class="cursor-pointer justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3 py-2.5"
-              >
-                <div class="space-y-0.5">
-                  <span class="block text-xs font-medium text-foreground">Flow Dynamics Calibration</span>
-                  <span class="block text-[11px] font-normal text-muted-foreground">Run extrusion flow calibration</span>
-                </div>
-                <Switch :id="flowCalibrationId" v-model="flowCalibration" :disabled="startingPrint" />
-              </Label>
-
-              <Label
-                :for="recordTimelapseId"
-                class="cursor-pointer justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3 py-2.5"
-              >
-                <div class="space-y-0.5">
-                  <span class="block text-xs font-medium text-foreground">Record Timelapse</span>
-                  <span class="block text-[11px] font-normal text-muted-foreground">Capture timelapse video to printer storage</span>
-                </div>
-                <Switch :id="recordTimelapseId" v-model="recordTimelapse" :disabled="startingPrint" />
-              </Label>
-
-              <Label
-                :for="useAmsId"
-                class="cursor-pointer justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3 py-2.5"
-              >
-                <div class="space-y-0.5">
-                  <span class="block text-xs font-medium text-foreground">Use AMS</span>
-                  <span class="block text-[11px] font-normal text-muted-foreground">
-                    {{ hasAms ? 'Feed filament from connected AMS unit' : 'No AMS detected — will use external spool if off' }}
-                  </span>
-                </div>
-                <Switch :id="useAmsId" v-model="useAms" :disabled="startingPrint" />
-              </Label>
-            </div>
+            <PrintLaunchPanel
+              v-model:plate-number="plateNumber"
+              v-model:bed-leveling="bedLeveling"
+              v-model:flow-calibration="flowCalibration"
+              v-model:record-timelapse="recordTimelapse"
+              v-model:use-ams="useAms"
+              :is-three-mf="isSelectedThreeMf"
+              :plate-error="plateValidationError"
+              :has-ams="hasAms"
+              :disabled="startingPrint"
+            />
 
             <Alert
               v-if="printError"

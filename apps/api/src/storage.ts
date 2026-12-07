@@ -1,13 +1,16 @@
+import type { Buffer } from 'node:buffer'
 import type { Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
+import type { DownloadPrintFileOptions, PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { FtpsLike } from './server.js'
 import { FtpsNotFoundError, isFtpNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
+import { normalizePrintFilePath } from './mqtt.js'
 
 export interface StorageSourceClient {
   listPrintFiles: () => Promise<PrinterFile[]>
   listTimelapses: () => Promise<PrinterFile[]>
   streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
   uploadPrintFile: (options: UploadPrintFileOptions) => Promise<PrinterFile>
+  downloadPrintFile?: (filePath: string, options?: DownloadPrintFileOptions) => Promise<Buffer>
 }
 
 export interface PrinterStorageClientOptions {
@@ -132,6 +135,47 @@ export class PrinterStorageClient implements FtpsLike {
     catch (usbErr) {
       if (isFtpNotFoundError(internalErr) && isFtpNotFoundError(usbErr))
         throw new FtpsNotFoundError(filename)
+      if (isFtpNotFoundError(usbErr) && !isFtpNotFoundError(internalErr))
+        throw internalErr
+      throw usbErr
+    }
+  }
+
+  async downloadPrintFile(filePath: string, options: DownloadPrintFileOptions = {}): Promise<Buffer> {
+    const normalizedPath = normalizePrintFilePath(filePath)
+    if (!normalizedPath)
+      throw new Error('Invalid print file path')
+
+    if (options.signal?.aborted)
+      throw createAbortError(options.signal)
+
+    const downloadFrom = async (client: StorageSourceClient): Promise<Buffer> => {
+      if (!client.downloadPrintFile)
+        throw new Error('Print file download is not supported by storage backend')
+      return client.downloadPrintFile(normalizedPath, options)
+    }
+
+    if (options.storage === 'internal')
+      return downloadFrom(this.internal)
+    if (options.storage === 'usb')
+      return downloadFrom(this.usb)
+
+    let internalErr: unknown
+    try {
+      return await downloadFrom(this.internal)
+    }
+    catch (err) {
+      if (options.signal?.aborted)
+        throw err
+      internalErr = err
+    }
+
+    try {
+      return await downloadFrom(this.usb)
+    }
+    catch (usbErr) {
+      if (isFtpNotFoundError(internalErr) && isFtpNotFoundError(usbErr))
+        throw new FtpsNotFoundError(filePath)
       if (isFtpNotFoundError(usbErr) && !isFtpNotFoundError(internalErr))
         throw internalErr
       throw usbErr

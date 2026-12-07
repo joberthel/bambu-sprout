@@ -1,15 +1,17 @@
 import type { Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
+import type { DownloadPrintFileOptions, PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { HmsRawEntry } from './hms.js'
 import type { FanTarget, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, StorageSource, TemperatureTarget } from './mqtt.js'
 import type { BridgeLike, FtpsLike } from './server.js'
 import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
 import { Readable as NodeReadable } from 'node:stream'
+import { zipSync } from 'fflate'
 import { FtpsNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 import { resolveHmsEntries } from './hms.js'
 import { normalizePrintFilePath } from './mqtt.js'
 import { resolveStageLabel } from './stages.js'
+import { MOCK_THUMBNAIL_PNG } from './thumbnail.js'
 
 export interface MockBridgeOptions {
   tickIntervalMs?: number
@@ -555,6 +557,18 @@ function joinMockPath(directory: string, filename: string): string {
     : `${normalized}/${filename}`
 }
 
+let cachedMockThreeMfArchive: Buffer | null = null
+function getMockThreeMfArchive(): Buffer {
+  if (!cachedMockThreeMfArchive) {
+    cachedMockThreeMfArchive = Buffer.from(
+      zipSync({
+        'Metadata/plate_1.png': MOCK_THUMBNAIL_PNG,
+      }),
+    )
+  }
+  return cachedMockThreeMfArchive
+}
+
 export class MockFtpsClient implements FtpsLike {
   private readonly uploadedPrintFiles = new Map<string, PrinterFile>()
 
@@ -686,6 +700,35 @@ export class MockFtpsClient implements FtpsLike {
     }
 
     return stream
+  }
+
+  async downloadPrintFile(filePath: string, options: DownloadPrintFileOptions = {}): Promise<Buffer> {
+    const normalizedPath = normalizePrintFilePath(filePath)
+    if (!normalizedPath)
+      throw new Error('Invalid print file path')
+
+    const { signal, storage } = options
+    if (signal?.aborted) {
+      const reason: unknown = signal.reason
+      if (reason instanceof Error)
+        throw reason
+      const err = new Error('Print file download aborted')
+      err.name = 'AbortError'
+      throw err
+    }
+
+    const targetPath = `/${normalizedPath}`
+    const allFiles = await this.listPrintFiles()
+    const match = allFiles.find(file =>
+      file.path === targetPath && (!storage || file.storage === storage),
+    )
+    if (!match)
+      throw new FtpsNotFoundError(filePath)
+
+    if (/\.3mf$/i.test(match.name))
+      return getMockThreeMfArchive()
+
+    return Buffer.from('; mock gcode\n')
   }
 }
 

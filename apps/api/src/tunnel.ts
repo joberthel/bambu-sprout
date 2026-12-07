@@ -1,9 +1,10 @@
 import type { Duplex, Readable } from 'node:stream'
-import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
+import type { DownloadPrintFileOptions, PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import { Buffer } from 'node:buffer'
 import { PassThrough } from 'node:stream'
 import tls from 'node:tls'
 import { FtpsNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
+import { normalizePrintFilePath } from './mqtt.js'
 
 export interface TunnelConfig {
   ip: string
@@ -1223,6 +1224,78 @@ export class BambuTunnelClient {
           session?.close()
         }
       })
+    })
+  }
+
+  async downloadPrintFile(
+    filePath: string,
+    options: DownloadPrintFileOptions = {},
+  ): Promise<Buffer> {
+    const normalizedPath = normalizePrintFilePath(filePath)
+    if (!normalizedPath)
+      throw new Error('Invalid print file path')
+
+    const { signal } = options
+    if (signal?.aborted)
+      throw createAbortError(signal)
+
+    const maxBytes = options.maxBytes ?? 128 * 1024 * 1024
+    const remotePath = `/${normalizedPath}`
+
+    return this.enqueue(async () => {
+      const session = await this.openSession(signal)
+      try {
+        const sequence = session.nextCmdSeq()
+        session.sendCtrlJson({
+          mtype: MTYPE_CTRL_JSON,
+          cmdtype: CMD_FILE_DOWNLOAD,
+          sequence,
+          req: {
+            path: remotePath,
+            offset: 0,
+          },
+        })
+
+        const chunks: Buffer[] = []
+        let totalBytes = 0
+
+        while (true) {
+          if (signal?.aborted)
+            throw createAbortError(signal)
+
+          const { json, binary } = await session.readMatchingCtrlFrame(
+            CMD_FILE_DOWNLOAD,
+            sequence,
+            this.config.timeoutMs,
+            signal,
+          )
+
+          const result = json.result
+          if (result === RESULT_FILE_READ_WRITE_ERR || result === RESULT_FILE_CHECK_ERR)
+            throw new FtpsNotFoundError(filePath)
+          if (result !== RESULT_CONTINUE && result !== RESULT_OK)
+            throw new Error(`Tunnel file download failed (result=${String(result)})`)
+
+          const reply = isRecord(json.reply)
+            ? json.reply
+            : {}
+          const isMetaParamChunk = typeof reply.mem_dl_param_size === 'number' && reply.mem_dl_param_size > 0
+          if (binary.length > 0 && !isMetaParamChunk) {
+            totalBytes += binary.length
+            if (totalBytes > maxBytes)
+              throw new Error(`Downloaded file exceeds maximum allowed size (${maxBytes} bytes)`)
+            chunks.push(binary)
+          }
+
+          if (result === RESULT_OK)
+            break
+        }
+
+        return Buffer.concat(chunks)
+      }
+      finally {
+        session.close()
+      }
     })
   }
 
