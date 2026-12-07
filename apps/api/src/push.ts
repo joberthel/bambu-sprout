@@ -110,11 +110,11 @@ const SEVERITY_RANK: Readonly<Record<HmsSeverity, number>> = {
   fatal: 3,
 }
 
-const SEVERITY_LABEL_DE: Readonly<Record<HmsSeverity, string>> = {
+const SEVERITY_LABEL: Readonly<Record<HmsSeverity, string>> = {
   info: 'Info',
-  warning: 'Warnung',
-  error: 'Fehler',
-  fatal: 'Kritisch',
+  warning: 'Warning',
+  error: 'Error',
+  fatal: 'Fatal',
 }
 
 const storedFileSchema = z.object({
@@ -335,7 +335,7 @@ export class PushService {
 
     const payload: PushNotificationPayload = {
       title: 'Bambu Sprout',
-      body: 'Push-Benachrichtigungen sind aktiv.',
+      body: 'Push notifications are active.',
       tag: 'bambu-sprout-test',
       url: '/',
       event: 'test',
@@ -414,10 +414,10 @@ export class PushService {
       if (state.gcodeState === 'FINISH') {
         notifications.push(this.notify(
           {
-            title: 'Druck abgeschlossen',
+            title: 'Print finished',
             body: jobLabel.length > 0
-              ? `${jobLabel} ist fertig.`
-              : 'Dein Druck ist fertig.',
+              ? `${jobLabel} has finished.`
+              : 'Your print has finished.',
             tag: 'bambu-sprout-print-finished',
             url: '/',
             event: 'print_finished',
@@ -428,10 +428,10 @@ export class PushService {
       else if (state.gcodeState === 'FAILED') {
         notifications.push(this.notify(
           {
-            title: 'Druck fehlgeschlagen',
+            title: 'Print failed',
             body: jobLabel.length > 0
-              ? `${jobLabel} wurde mit Fehler abgebrochen.`
-              : 'Ein Druckfehler ist aufgetreten.',
+              ? `${jobLabel} stopped with an error.`
+              : 'A print error occurred.',
             tag: 'bambu-sprout-print-failed',
             url: '/',
             event: 'print_failed',
@@ -449,11 +449,11 @@ export class PushService {
         const primary = pickHighestSeverityEntry(alertEntries)
         const extraCount = alertEntries.length - 1
         const suffix = extraCount > 0
-          ? ` (+${extraCount} weitere)`
+          ? ` (+${extraCount} more)`
           : ''
         notifications.push(this.notify(
           {
-            title: `Drucker-Problem (${SEVERITY_LABEL_DE[primary.severity]})`,
+            title: `Printer problem (${SEVERITY_LABEL[primary.severity]})`,
             body: `${primary.message} (HMS_${primary.id})${suffix}`,
             tag: `bambu-sprout-hms-${primary.id}`,
             url: '/',

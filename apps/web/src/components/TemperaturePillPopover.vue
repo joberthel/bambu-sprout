@@ -3,6 +3,7 @@ import type { TemperaturePreset, TemperatureTarget } from '@/lib/printerApi'
 import { ChevronDown, Flame, Snowflake, Thermometer, X } from '@lucide/vue'
 import { createReusableTemplate, useMediaQuery } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Button } from '@/components/ui/button'
 import {
   Drawer,
@@ -43,6 +44,7 @@ const props = withDefaults(defineProps<{
   subtitle: '',
 })
 
+const { t } = useI18n()
 const isDesktop = useMediaQuery('(min-width: 768px)', { ssrWidth: 1024 })
 const [DefineTrigger, ReuseTrigger] = createReusableTemplate()
 const [DefineControls, ReuseControls] = createReusableTemplate()
@@ -125,7 +127,7 @@ async function applyTargetTemp(celsius: number): Promise<void> {
           class="text-[11px] tabular-nums"
           :class="isHeating ? 'text-orange-300' : 'text-muted-foreground'"
         >
-          {{ targetTemp > 0 ? `→ ${targetTemp}°C` : 'Off' }}
+          {{ targetTemp > 0 ? `→ ${targetTemp}°C` : t('common.status.off') }}
         </span>
       </div>
 
@@ -159,7 +161,7 @@ async function applyTargetTemp(celsius: number): Promise<void> {
             v-else
             class="size-3.5 text-orange-400 md:size-3"
           />
-          <span>{{ preset.label }}</span>
+          <span>{{ t(preset.labelKey) }}</span>
         </span>
         <span class="tabular-nums text-muted-foreground">
           {{ presetTempForTarget(preset) }}°C
@@ -182,7 +184,7 @@ async function applyTargetTemp(celsius: number): Promise<void> {
         <NumberFieldContent>
           <NumberFieldDecrement class="h-10 w-10 md:h-9 md:w-8" />
           <NumberFieldInput
-            :aria-label="`${label} target temperature`"
+            :aria-label="t('dashboard.temperatures.targetAriaLabel', { label })"
             class="h-10 text-sm tabular-nums md:h-9"
           />
           <NumberFieldIncrement class="h-10 w-10 md:h-9 md:w-8" />
@@ -194,7 +196,7 @@ async function applyTargetTemp(celsius: number): Promise<void> {
         :disabled="disabled || pending"
         class="h-10 px-4 md:h-9 md:px-3"
       >
-        Set
+        {{ t('common.actions.set') }}
       </Button>
     </form>
   </DefineControls>
@@ -214,10 +216,10 @@ async function applyTargetTemp(celsius: number): Promise<void> {
     >
       <div>
         <p class="text-xs font-semibold text-foreground">
-          {{ label }} Temperature
+          {{ t('dashboard.temperatures.title', { label }) }}
         </p>
         <p class="text-[11px] tabular-nums text-muted-foreground">
-          Current {{ currentTemp.toFixed(1) }}°C · Max {{ maxTemp }}°C
+          {{ t('dashboard.temperatures.currentAndMax', { current: currentTemp.toFixed(1), max: maxTemp }) }}
         </p>
       </div>
 
@@ -233,9 +235,9 @@ async function applyTargetTemp(celsius: number): Promise<void> {
       <DrawerContent class="mx-auto max-w-2xl">
         <DrawerHeader class="flex-row items-start justify-between gap-3 border-b border-border pb-3 text-left">
           <div class="space-y-0.5">
-            <DrawerTitle>{{ label }} Temperature</DrawerTitle>
+            <DrawerTitle>{{ t('dashboard.temperatures.title', { label }) }}</DrawerTitle>
             <DrawerDescription class="tabular-nums">
-              Current {{ currentTemp.toFixed(1) }}°C · Max {{ maxTemp }}°C
+              {{ t('dashboard.temperatures.currentAndMax', { current: currentTemp.toFixed(1), max: maxTemp }) }}
             </DrawerDescription>
           </div>
           <DrawerClose as-child>
@@ -243,7 +245,7 @@ async function applyTargetTemp(celsius: number): Promise<void> {
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="Close"
+              :aria-label="t('common.actions.close')"
             >
               <X class="size-4" />
             </Button>

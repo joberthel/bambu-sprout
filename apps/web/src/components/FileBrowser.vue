@@ -18,6 +18,7 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -93,6 +94,7 @@ const props = withDefaults(defineProps<{
   }),
 })
 
+const { t } = useI18n()
 const FEEDBACK_DISMISS_MS = 6_000
 const ITEMS_PER_PAGE = 12
 
@@ -146,9 +148,21 @@ const storageFilterOptions = computed<Array<{ value: StorageFilter, label: strin
       usbCount += 1
   }
   return [
-    { value: 'all', label: 'All', count: files.length },
-    { value: 'internal', label: 'Internal', count: internalCount },
-    { value: 'usb', label: 'USB', count: usbCount },
+    {
+      value: 'all',
+      label: t('files.browser.filters.all'),
+      count: files.length,
+    },
+    {
+      value: 'internal',
+      label: t('files.browser.filters.internal'),
+      count: internalCount,
+    },
+    {
+      value: 'usb',
+      label: t('files.browser.filters.usb'),
+      count: usbCount,
+    },
   ]
 })
 
@@ -162,9 +176,9 @@ const canUploadFile = computed(() =>
 
 const uploadDisabledReason = computed(() => {
   if (props.readOnly)
-    return 'Disabled in read-only mode'
+    return t('common.locks.readOnly')
   if (!props.printerConnected)
-    return 'Printer is offline'
+    return t('common.locks.printerOffline')
   return ''
 })
 
@@ -174,13 +188,13 @@ const canStartPrint = computed(() =>
 
 const printDisabledReason = computed(() => {
   if (props.readOnly)
-    return 'Disabled in read-only mode'
+    return t('common.locks.readOnly')
   if (!props.printerConnected)
-    return 'Printer is offline'
+    return t('common.locks.printerOffline')
   if (props.gcodeState === 'UNKNOWN')
-    return 'Waiting for printer state'
+    return t('common.locks.waitingForState')
   if (isPrinterBusyOrUnknown.value)
-    return 'Finish or stop the active print first'
+    return t('common.locks.finishActivePrintFirst')
   return ''
 })
 
@@ -194,7 +208,7 @@ const plateValidationError = computed(() => {
   if (!isSelectedThreeMf.value)
     return null
   return parsedPlateNumber.value === null
-    ? 'Enter a whole build plate number between 1 and 32.'
+    ? t('common.validation.plateNumber')
     : null
 })
 
@@ -250,8 +264,11 @@ function formatStorageSummary(pool: StoragePoolState, unavailableLabel: string):
   if (!pool.available)
     return unavailableLabel
   if (pool.totalKb <= 0)
-    return 'Available'
-  return `${formatCapacityKb(pool.freeKb)} free / ${formatCapacityKb(pool.totalKb)}`
+    return t('common.storage.available')
+  return t('common.storage.freeSummary', {
+    free: formatCapacityKb(pool.freeKb),
+    total: formatCapacityKb(pool.totalKb),
+  })
 }
 
 function getStorageUsedPercent(pool: StoragePoolState): number {
@@ -263,16 +280,16 @@ function getStorageUsedPercent(pool: StoragePoolState): number {
 
 function getStorageLabel(source: StorageSource): string {
   return source === 'internal'
-    ? 'Internal'
-    : 'USB'
+    ? t('common.storage.internal')
+    : t('common.storage.usb')
 }
 
 function getFolderLabel(file: PrinterFile): string {
   if (file.storage === 'internal') {
     if (file.path.startsWith('/userdata/model/history/'))
-      return 'History'
+      return t('files.browser.folders.history')
     if (file.path.startsWith('/userdata/model/bbl/'))
-      return 'Built-in'
+      return t('files.browser.folders.builtIn')
   }
   const lastSlash = file.path.lastIndexOf('/')
   if (lastSlash <= 0)
@@ -396,7 +413,7 @@ async function refresh(): Promise<void> {
   try {
     const response = await fetch('/api/files', { signal: controller.signal })
     if (!response.ok) {
-      const msg = await readErrorMessage(response, 'Failed to read files from printer storage')
+      const msg = await readErrorMessage(response, t('files.browser.errors.readFailed'))
       throw new Error(msg)
     }
     const data = await response.json() as FilesResponse
@@ -425,7 +442,7 @@ async function refresh(): Promise<void> {
       return
     loadError.value = err instanceof Error
       ? err.message
-      : 'Unable to reach printer storage'
+      : t('files.browser.errors.storageUnreachable')
   }
   finally {
     if (listAbortController === controller) {
@@ -487,8 +504,8 @@ function handleFileUploaded(payload: { file: PrinterFile, startedPrint: boolean 
   const targetLabel = getStorageLabel(payload.file.storage)
   showSuccessMessage(
     payload.startedPrint
-      ? `Uploaded & started print: ${payload.file.name}`
-      : `Uploaded to ${targetLabel}: ${payload.file.name}`,
+      ? t('files.browser.success.uploadedAndStarted', { name: payload.file.name })
+      : t('files.browser.success.uploadedTo', { storage: targetLabel, name: payload.file.name }),
   )
   void refresh()
 }
@@ -502,7 +519,7 @@ async function submitStartPrint(): Promise<void> {
   if (isSelectedThreeMf.value) {
     const parsedPlate = parsePlateNumber(plateNumber.value)
     if (parsedPlate === null) {
-      printError.value = 'Enter a whole build plate number between 1 and 32.'
+      printError.value = t('common.validation.plateNumber')
       return
     }
     validatedPlate = parsedPlate
@@ -534,19 +551,19 @@ async function submitStartPrint(): Promise<void> {
     })
 
     if (!response.ok) {
-      const msg = await readErrorMessage(response, 'Failed to start print')
+      const msg = await readErrorMessage(response, t('files.browser.errors.startPrintFailed'))
       throw new Error(msg)
     }
 
     printDrawerOpen.value = false
-    showSuccessMessage(`Print started: ${file.name}`)
+    showSuccessMessage(t('files.browser.success.printStarted', { name: file.name }))
   }
   catch (err) {
     if (controller.signal.aborted)
       return
     printError.value = err instanceof Error
       ? err.message
-      : 'Failed to start print'
+      : t('files.browser.errors.startPrintFailed')
   }
   finally {
     if (printAbortController === controller) {
@@ -619,19 +636,19 @@ onBeforeUnmount(() => {
   <Card class="gap-3">
     <CardHeader class="items-center gap-1">
       <CardTitle class="text-sm font-semibold">
-        Printer Storage
+        {{ t('files.browser.title') }}
       </CardTitle>
       <CardAction class="flex shrink-0 items-center gap-1.5">
         <Button
           size="sm"
           variant="default"
           :disabled="!canUploadFile"
-          :title="canUploadFile ? 'Upload sliced .3mf or .gcode file' : uploadDisabledReason"
+          :title="canUploadFile ? t('files.browser.uploadTitle') : uploadDisabledReason"
           class="gap-1.5"
           @click="uploadDrawerOpen = true"
         >
           <Upload class="size-3.5" />
-          <span>Upload</span>
+          <span>{{ t('files.browser.uploadButton') }}</span>
         </Button>
         <Button
           size="sm"
@@ -641,7 +658,7 @@ onBeforeUnmount(() => {
           @click="refresh"
         >
           <RefreshCw class="size-3.5" :class="{ 'animate-spin': loading }" />
-          <span>{{ loading ? 'Loading...' : 'Refresh' }}</span>
+          <span>{{ loading ? t('common.actions.loading') : t('common.actions.refresh') }}</span>
         </Button>
       </CardAction>
     </CardHeader>
@@ -653,19 +670,19 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="flex items-center gap-1.5 font-medium text-foreground">
               <HardDrive class="size-3 text-sky-400" aria-hidden="true" />
-              <span>Internal</span>
+              <span>{{ t('common.storage.internal') }}</span>
             </span>
             <span
               class="truncate tabular-nums"
               :class="storage.internal.available ? 'text-foreground/85' : 'text-muted-foreground'"
             >
-              {{ formatStorageSummary(storage.internal, 'Unavailable') }}
+              {{ formatStorageSummary(storage.internal, t('common.storage.unavailable')) }}
             </span>
           </div>
           <Progress
             v-if="storage.internal.available && storage.internal.totalKb > 0"
             :model-value="getStorageUsedPercent(storage.internal)"
-            aria-label="Internal storage used"
+            :aria-label="t('files.browser.internalUsedAria')"
             class="mt-1 h-1 **:data-[slot=progress-indicator]:bg-sky-400"
           />
         </div>
@@ -674,19 +691,19 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <span class="flex items-center gap-1.5 font-medium text-foreground">
               <Usb class="size-3 text-emerald-400" aria-hidden="true" />
-              <span>USB</span>
+              <span>{{ t('common.storage.usb') }}</span>
             </span>
             <span
               class="truncate tabular-nums"
               :class="storage.usb.available ? 'text-foreground/85' : 'text-muted-foreground'"
             >
-              {{ formatStorageSummary(storage.usb, 'Not inserted') }}
+              {{ formatStorageSummary(storage.usb, t('common.storage.notInserted')) }}
             </span>
           </div>
           <Progress
             v-if="storage.usb.available && storage.usb.totalKb > 0"
             :model-value="getStorageUsedPercent(storage.usb)"
-            aria-label="USB stick storage used"
+            :aria-label="t('files.browser.usbUsedAria')"
             class="mt-1 h-1 **:data-[slot=progress-indicator]:bg-emerald-400"
           />
         </div>
@@ -697,15 +714,15 @@ onBeforeUnmount(() => {
         class="gap-3"
         @update:model-value="handleTabChange"
       >
-        <TabsList aria-label="Printer storage sections" class="grid w-full grid-cols-2">
+        <TabsList :aria-label="t('files.browser.sectionsAria')" class="grid w-full grid-cols-2">
           <TabsTrigger value="prints" class="gap-1.5 text-xs">
-            <span>Prints</span>
+            <span>{{ t('files.browser.tabs.prints') }}</span>
             <Badge variant="secondary" class="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
               {{ prints.length }}
             </Badge>
           </TabsTrigger>
           <TabsTrigger value="timelapses" class="gap-1.5 text-xs">
-            <span>Timelapses</span>
+            <span>{{ t('files.browser.tabs.timelapses') }}</span>
             <Badge variant="secondary" class="h-4 min-w-4 px-1.5 text-[10px] tabular-nums">
               {{ timelapses.length }}
             </Badge>
@@ -719,7 +736,7 @@ onBeforeUnmount(() => {
           variant="outline"
           size="sm"
           :spacing="1"
-          aria-label="Filter by storage source"
+          :aria-label="t('files.browser.filters.ariaLabel')"
           class="flex w-full flex-wrap items-center gap-1.5"
           @update:model-value="handleStorageFilterChange"
         >
@@ -739,7 +756,7 @@ onBeforeUnmount(() => {
         <!-- Search Input -->
         <div class="relative">
           <Label :for="searchInputId" class="sr-only">
-            Filter {{ activeTab === 'prints' ? 'print files' : 'timelapses' }}
+            {{ activeTab === 'prints' ? t('files.browser.search.labelPrints') : t('files.browser.search.labelTimelapses') }}
           </Label>
           <Search
             aria-hidden="true"
@@ -749,7 +766,7 @@ onBeforeUnmount(() => {
             :id="searchInputId"
             :model-value="searchQuery"
             type="search"
-            :placeholder="activeTab === 'prints' ? 'Search .3mf or .gcode files...' : 'Search timelapses...'"
+            :placeholder="activeTab === 'prints' ? t('files.browser.search.placeholderPrints') : t('files.browser.search.placeholderTimelapses')"
             class="h-9 pr-8 pl-8 text-xs md:text-xs"
             @update:model-value="val => searchQuery = String(val)"
           />
@@ -758,7 +775,7 @@ onBeforeUnmount(() => {
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label="Clear search"
+            :aria-label="t('files.browser.search.clearAria')"
             class="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground"
             @click="searchQuery = ''"
           >
@@ -780,7 +797,7 @@ onBeforeUnmount(() => {
               type="button"
               variant="ghost"
               size="icon-xs"
-              aria-label="Dismiss notification"
+              :aria-label="t('files.browser.dismissNotificationAria')"
               class="text-current hover:bg-emerald-500/15"
               @click="printSuccess = null"
             >
@@ -805,14 +822,14 @@ onBeforeUnmount(() => {
               class="text-current hover:bg-amber-500/15"
               @click="refresh"
             >
-              Retry
+              {{ t('common.actions.retry') }}
             </Button>
           </AlertAction>
         </Alert>
 
         <!-- Prints Tab -->
         <TabsContent value="prints">
-          <ul v-if="loading && prints.length === 0" class="divide-y divide-border" aria-label="Loading print files">
+          <ul v-if="loading && prints.length === 0" class="divide-y divide-border" :aria-label="t('files.browser.loadingPrintsAria')">
             <li
               v-for="n in 4"
               :key="`print-skeleton-${n}`"
@@ -832,15 +849,15 @@ onBeforeUnmount(() => {
             v-else-if="!loadError && !loading && prints.length === 0"
             class="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground"
           >
-            No .3mf or .gcode files found on printer storage.
+            {{ t('files.browser.emptyPrints') }}
           </p>
           <p
             v-else-if="!loadError && filteredPrints.length === 0 && prints.length > 0"
             class="py-4 text-center text-xs text-muted-foreground"
           >
             {{ normalizedQuery
-              ? `No print files match "${searchQuery.trim()}".`
-              : `No print files found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
+              ? t('files.browser.emptyPrintsSearch', { query: searchQuery.trim() })
+              : t('files.browser.emptyPrintsStorage', { storage: storageFilter === 'internal' ? t('common.storage.internal') : t('common.storage.usb') }) }}
           </p>
 
           <ul v-else-if="paginatedPrints.length > 0" class="divide-y divide-border">
@@ -854,7 +871,7 @@ onBeforeUnmount(() => {
                   <img
                     v-if="isThreeMfFile(file) && !failedThumbnails[fileItemKey(file)]"
                     :src="printThumbnailUrl(file)"
-                    :alt="`${file.name} thumbnail`"
+                    :alt="t('files.browser.thumbnailAlt', { name: file.name })"
                     loading="lazy"
                     class="size-full object-cover"
                     @error="markThumbnailFailed(file)"
@@ -912,13 +929,13 @@ onBeforeUnmount(() => {
                 size="sm"
                 variant="default"
                 :disabled="!canStartPrint"
-                :aria-label="`Print ${file.name}`"
-                :title="canStartPrint ? `Print ${file.name}` : printDisabledReason"
+                :aria-label="t('files.browser.printButtonAria', { name: file.name })"
+                :title="canStartPrint ? t('files.browser.printButtonAria', { name: file.name }) : printDisabledReason"
                 class="h-8 shrink-0 gap-1 px-2.5 text-xs"
                 @click="openPrintModal(file)"
               >
                 <Play class="size-3" />
-                <span>Print</span>
+                <span>{{ t('files.browser.printButton') }}</span>
               </Button>
             </li>
           </ul>
@@ -936,7 +953,7 @@ onBeforeUnmount(() => {
           <div
             v-if="loading && timelapses.length === 0"
             class="grid grid-cols-1 gap-3 sm:grid-cols-2"
-            aria-label="Loading timelapses"
+            :aria-label="t('files.browser.loadingTimelapsesAria')"
           >
             <div
               v-for="n in 2"
@@ -954,15 +971,15 @@ onBeforeUnmount(() => {
             v-else-if="!loadError && !loading && timelapses.length === 0"
             class="rounded-lg border border-dashed border-border py-6 text-center text-xs text-muted-foreground"
           >
-            No timelapse videos found on printer storage.
+            {{ t('files.browser.emptyTimelapses') }}
           </p>
           <p
             v-else-if="!loadError && filteredTimelapses.length === 0 && timelapses.length > 0"
             class="py-4 text-center text-xs text-muted-foreground"
           >
             {{ normalizedQuery
-              ? `No timelapses match "${searchQuery.trim()}".`
-              : `No timelapses found on ${storageFilter === 'internal' ? 'Internal' : 'USB'} storage.` }}
+              ? t('files.browser.emptyTimelapsesSearch', { query: searchQuery.trim() })
+              : t('files.browser.emptyTimelapsesStorage', { storage: storageFilter === 'internal' ? t('common.storage.internal') : t('common.storage.usb') }) }}
           </p>
 
           <ul v-else-if="paginatedTimelapses.length > 0" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -979,7 +996,7 @@ onBeforeUnmount(() => {
                   playsinline
                   preload="metadata"
                   :src="timelapsePreviewUrl(file)"
-                  :aria-label="`Timelapse preview: ${file.name}`"
+                  :aria-label="t('files.browser.timelapsePreviewAria', { name: file.name })"
                   class="size-full bg-black object-contain"
                 />
                 <template v-else>
@@ -993,7 +1010,7 @@ onBeforeUnmount(() => {
                   />
                   <button
                     type="button"
-                    :aria-label="`Preview ${file.name}`"
+                    :aria-label="t('files.browser.previewTimelapseAria', { name: file.name })"
                     class="absolute inset-0 flex items-center justify-center bg-black/25 transition-colors hover:bg-black/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     @click="togglePreview(file)"
                   >
@@ -1038,13 +1055,13 @@ onBeforeUnmount(() => {
                     size="sm"
                     :variant="previewKey === timelapseKey(file) ? 'default' : 'secondary'"
                     :aria-expanded="previewKey === timelapseKey(file)"
-                    :aria-label="previewKey === timelapseKey(file) ? `Hide preview for ${file.name}` : `Preview ${file.name}`"
+                    :aria-label="previewKey === timelapseKey(file) ? t('files.browser.hidePreviewAria', { name: file.name }) : t('files.browser.previewTimelapseAria', { name: file.name })"
                     class="h-8 flex-1 gap-1 px-2.5 text-xs"
                     @click="togglePreview(file)"
                   >
                     <Play v-if="previewKey !== timelapseKey(file)" class="size-3" />
                     <X v-else class="size-3" />
-                    <span>{{ previewKey === timelapseKey(file) ? 'Hide' : 'Preview' }}</span>
+                    <span>{{ previewKey === timelapseKey(file) ? t('common.actions.hide') : t('common.actions.preview') }}</span>
                   </Button>
                   <Button
                     as="a"
@@ -1052,11 +1069,11 @@ onBeforeUnmount(() => {
                     :download="file.name"
                     variant="secondary"
                     size="sm"
-                    :aria-label="`Download ${file.name}`"
+                    :aria-label="t('files.browser.downloadAria', { name: file.name })"
                     class="h-8 flex-1 gap-1 px-2.5 text-xs"
                   >
                     <Download class="size-3" />
-                    <span>Download</span>
+                    <span>{{ t('common.actions.download') }}</span>
                   </Button>
                 </div>
               </div>
@@ -1100,9 +1117,9 @@ onBeforeUnmount(() => {
     >
       <DrawerContent class="mx-auto max-w-2xl max-h-[85dvh]">
         <DrawerHeader>
-          <DrawerTitle>Start Print</DrawerTitle>
+          <DrawerTitle>{{ t('files.browser.drawer.title') }}</DrawerTitle>
           <DrawerDescription>
-            {{ selectedPrintFile ? selectedPrintFile.name : 'Configure print options' }}
+            {{ selectedPrintFile ? selectedPrintFile.name : t('files.browser.drawer.fallbackDescription') }}
           </DrawerDescription>
         </DrawerHeader>
 
@@ -1167,7 +1184,7 @@ onBeforeUnmount(() => {
                 :disabled="startingPrint"
                 @click="closePrintModal"
               >
-                Cancel
+                {{ t('common.actions.cancel') }}
               </Button>
             </DrawerClose>
             <Button
@@ -1177,7 +1194,7 @@ onBeforeUnmount(() => {
               :disabled="startingPrint || !canStartPrint || Boolean(plateValidationError)"
             >
               <Play class="size-3.5" />
-              <span>{{ startingPrint ? 'Starting...' : 'Start Print' }}</span>
+              <span>{{ startingPrint ? t('files.browser.drawer.starting') : t('files.browser.drawer.submit') }}</span>
             </Button>
           </DrawerFooter>
         </form>

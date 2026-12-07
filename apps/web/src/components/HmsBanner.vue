@@ -3,6 +3,7 @@ import type { Component } from 'vue'
 import type { HmsAlert, HmsSeverity } from '@/composables/usePrinterWs'
 import { AlertOctagon, AlertTriangle, ChevronDown, ExternalLink, Info } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,6 +13,7 @@ const props = defineProps<{
   alerts: HmsAlert[]
 }>()
 
+const { t } = useI18n()
 const expanded = ref(false)
 
 const SEVERITY_RANK: Record<HmsSeverity, number> = {
@@ -21,11 +23,11 @@ const SEVERITY_RANK: Record<HmsSeverity, number> = {
   fatal: 4,
 }
 
-const SEVERITY_LABEL: Record<HmsSeverity, string> = {
-  info: 'Info',
-  warning: 'Warning',
-  error: 'Error',
-  fatal: 'Fatal',
+const SEVERITY_LABEL_KEY: Record<HmsSeverity, string> = {
+  info: 'dashboard.hms.severity.info',
+  warning: 'dashboard.hms.severity.warning',
+  error: 'dashboard.hms.severity.error',
+  fatal: 'dashboard.hms.severity.fatal',
 }
 
 interface SeverityTheme {
@@ -84,8 +86,8 @@ function getSeverityTheme(severity: unknown): SeverityTheme {
 
 function getSeverityLabel(severity: unknown): string {
   return isKnownSeverity(severity)
-    ? SEVERITY_LABEL[severity]
-    : SEVERITY_LABEL.info
+    ? t(SEVERITY_LABEL_KEY[severity])
+    : t(SEVERITY_LABEL_KEY.info)
 }
 
 function getSeverityRank(severity: unknown): number {
@@ -138,8 +140,8 @@ const isUrgent = computed(() =>
 const alertCountLabel = computed(() => {
   const count = sortedAlerts.value.length
   return count === 1
-    ? '1 active printer alert'
-    : `${count} active printer alerts`
+    ? t('dashboard.hms.activeAlertOne')
+    : t('dashboard.hms.activeAlertMany', { count })
 })
 
 watch(() => props.alerts.length, (nextLength) => {
@@ -153,7 +155,7 @@ watch(() => props.alerts.length, (nextLength) => {
     v-if="primaryAlert"
     v-model:open="expanded"
     as="section"
-    aria-label="Printer alerts"
+    :aria-label="t('dashboard.hms.sectionAriaLabel')"
     class="overflow-hidden rounded-xl border shadow-sm transition-colors"
     :class="bannerTheme.container"
   >
@@ -195,7 +197,7 @@ watch(() => props.alerts.length, (nextLength) => {
             class="gap-1 text-current opacity-85 hover:bg-white/[0.08] hover:text-current hover:opacity-100"
             :class="bannerTheme.focusRing"
           >
-            <span class="sr-only sm:not-sr-only">{{ expanded ? 'Hide' : 'Details' }}</span>
+            <span class="sr-only sm:not-sr-only">{{ expanded ? t('common.actions.hide') : t('common.actions.details') }}</span>
             <ChevronDown
               class="size-4 transition-transform duration-200"
               :class="expanded ? 'rotate-180' : ''"
@@ -239,11 +241,11 @@ watch(() => props.alerts.length, (nextLength) => {
               :href="alert.wikiUrl"
               target="_blank"
               rel="noopener noreferrer"
-              :aria-label="`Open Bambu Wiki guide for HMS_${alert.id}`"
+              :aria-label="t('dashboard.hms.wikiAriaLabel', { id: alert.id })"
               class="h-auto gap-1 px-1.5 py-0.5 text-xs"
               :class="getSeverityTheme(alert.severity).link"
             >
-              <span>Bambu Wiki</span>
+              <span>{{ t('dashboard.hms.wikiLabel') }}</span>
               <ExternalLink class="size-3.5" aria-hidden="true" />
             </Button>
           </div>

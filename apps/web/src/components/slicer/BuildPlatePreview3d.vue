@@ -14,6 +14,7 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js'
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -49,6 +50,7 @@ const emit = defineEmits<{
 }>()
 
 const containerRef = ref<HTMLDivElement | null>(null)
+const { t } = useI18n()
 const webglError = ref<string | null>(null)
 const loadingModels = ref(false)
 const outOfBoundsWarning = ref(false)
@@ -464,7 +466,7 @@ function initThree(): void {
   catch (err) {
     webglError.value = err instanceof Error
       ? err.message
-      : 'WebGL initialization failed'
+      : t('slicer.plate3d.webglInitFailed')
   }
 }
 
@@ -615,21 +617,21 @@ onBeforeUnmount(() => {
       <!-- Top-left info overlay -->
       <div class="pointer-events-none absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1.5">
         <Badge variant="secondary" class="bg-background/80 text-[10px] backdrop-blur-sm">
-          {{ buildVolume.x }} × {{ buildVolume.y }} mm Build Plate
+          {{ t('slicer.plate3d.buildPlateBadge', { x: buildVolume.x, y: buildVolume.y }) }}
         </Badge>
         <Badge
           v-if="objects.length > 0"
           variant="outline"
           class="border-emerald-500/40 bg-emerald-500/15 text-[10px] text-emerald-300 backdrop-blur-sm"
         >
-          {{ totalInstanceCount }} {{ totalInstanceCount === 1 ? 'Instance' : 'Instances' }}
+          {{ totalInstanceCount === 1 ? t('slicer.plate3d.instanceOne') : t('slicer.plate3d.instanceMany', { count: totalInstanceCount }) }}
         </Badge>
         <Badge
           v-if="hasStepObject"
           variant="outline"
           class="border-sky-500/40 bg-sky-500/15 text-[10px] text-sky-200 backdrop-blur-sm"
         >
-          STEP preview available after slicing
+          {{ t('slicer.plate3d.stepPreviewHint') }}
         </Badge>
       </div>
 
@@ -647,7 +649,7 @@ onBeforeUnmount(() => {
           @click="arrangePlate"
         >
           <LayoutGrid class="h-3.5 w-3.5 text-primary" />
-          <span>{{ totalInstanceCount > 1 ? 'Arrange' : 'Center' }}</span>
+          <span>{{ totalInstanceCount > 1 ? t('slicer.plate3d.arrange') : t('slicer.plate3d.center') }}</span>
         </Button>
       </div>
 
@@ -658,7 +660,7 @@ onBeforeUnmount(() => {
       >
         <Box class="h-8 w-8 text-muted-foreground/60" />
         <p class="mt-2 text-xs font-medium text-muted-foreground">
-          Add a 3D model to preview it on the 256 × 256 mm build plate
+          {{ t('slicer.plate3d.emptyHint') }}
         </p>
       </div>
 
@@ -667,7 +669,7 @@ onBeforeUnmount(() => {
         v-if="loadingModels"
         class="pointer-events-none absolute right-2.5 bottom-2.5 rounded-md bg-background/80 px-2 py-1 text-[11px] text-muted-foreground backdrop-blur-sm"
       >
-        Arranging models...
+        {{ t('slicer.plate3d.arranging') }}
       </div>
 
       <!-- WebGL fallback -->
@@ -686,7 +688,7 @@ onBeforeUnmount(() => {
     >
       <AlertTriangle class="h-4 w-4 text-amber-500" />
       <AlertDescription class="text-xs">
-        One or more arranged objects extend outside the {{ buildVolume.x }} × {{ buildVolume.y }} mm build volume.
+        {{ t('slicer.plate3d.outOfBounds', { x: buildVolume.x, y: buildVolume.y }) }}
       </AlertDescription>
     </Alert>
 
@@ -700,7 +702,7 @@ onBeforeUnmount(() => {
           {{ selectedObject.name }}
         </p>
         <p class="text-[11px] tabular-nums text-muted-foreground">
-          Rotation: X {{ selectedObject.rotationX }}° · Y {{ selectedObject.rotationY }}° · Z {{ selectedObject.rotationZ }}°
+          {{ t('slicer.plate3d.rotationSummary', { x: selectedObject.rotationX, y: selectedObject.rotationY, z: selectedObject.rotationZ }) }}
         </p>
       </div>
 
@@ -714,7 +716,7 @@ onBeforeUnmount(() => {
             @click="rotateSelected('x', 90)"
           >
             <RotateCw class="h-3 w-3" />
-            <span>90° X</span>
+            <span>{{ t('slicer.plate3d.rotate90X') }}</span>
           </Button>
           <Button
             type="button"
@@ -724,7 +726,7 @@ onBeforeUnmount(() => {
             @click="rotateSelected('y', 90)"
           >
             <RotateCw class="h-3 w-3" />
-            <span>90° Y</span>
+            <span>{{ t('slicer.plate3d.rotate90Y') }}</span>
           </Button>
           <Button
             type="button"
@@ -734,7 +736,7 @@ onBeforeUnmount(() => {
             @click="rotateSelected('z', 90)"
           >
             <RotateCw class="h-3 w-3" />
-            <span>90° Z</span>
+            <span>{{ t('slicer.plate3d.rotate90Z') }}</span>
           </Button>
           <Button
             type="button"
@@ -744,7 +746,7 @@ onBeforeUnmount(() => {
             @click="resetSelectedRotation"
           >
             <RotateCcw class="h-3 w-3" />
-            <span>Reset</span>
+            <span>{{ t('common.actions.reset') }}</span>
           </Button>
         </ButtonGroup>
 
@@ -757,18 +759,18 @@ onBeforeUnmount(() => {
               class="gap-1 text-[11px]"
             >
               <SlidersHorizontal class="h-3 w-3" />
-              <span>Fine</span>
+              <span>{{ t('slicer.plate3d.fine') }}</span>
             </Button>
           </PopoverTrigger>
           <PopoverContent class="w-64 space-y-3" align="end">
             <PopoverHeader>
               <PopoverTitle class="text-xs">
-                Fine Rotation (°)
+                {{ t('slicer.plate3d.fineRotationTitle') }}
               </PopoverTitle>
             </PopoverHeader>
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <Label class="w-10 text-xs">X Axis</Label>
+                <Label class="w-10 text-xs">{{ t('slicer.plate3d.xAxis') }}</Label>
                 <NumberField
                   :model-value="selectedObject.rotationX"
                   :min="-360"
@@ -785,7 +787,7 @@ onBeforeUnmount(() => {
                 </NumberField>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <Label class="w-10 text-xs">Y Axis</Label>
+                <Label class="w-10 text-xs">{{ t('slicer.plate3d.yAxis') }}</Label>
                 <NumberField
                   :model-value="selectedObject.rotationY"
                   :min="-360"
@@ -802,7 +804,7 @@ onBeforeUnmount(() => {
                 </NumberField>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <Label class="w-10 text-xs">Z Axis</Label>
+                <Label class="w-10 text-xs">{{ t('slicer.plate3d.zAxis') }}</Label>
                 <NumberField
                   :model-value="selectedObject.rotationZ"
                   :min="-360"

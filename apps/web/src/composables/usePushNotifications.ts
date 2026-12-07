@@ -1,5 +1,6 @@
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
+import { i18n } from '../i18n'
 
 export type PushMinSeverity = 'warning' | 'error' | 'fatal'
 
@@ -171,7 +172,7 @@ export function usePushNotifications() {
     try {
       const registration = await getActiveRegistration()
       if (!registration) {
-        error.value = 'Service Worker ist nicht aktiv (nur im Production-Build / PWA verfügbar).'
+        error.value = i18n.global.t('push.messages.swNotActive')
         toast.error(error.value)
         return false
       }
@@ -183,19 +184,19 @@ export function usePushNotifications() {
 
       if (nextPermission !== 'granted') {
         error.value = nextPermission === 'denied'
-          ? 'Benachrichtigungen wurden im Browser blockiert.'
-          : 'Berechtigung für Benachrichtigungen nicht erteilt.'
+          ? i18n.global.t('push.messages.blocked')
+          : i18n.global.t('push.messages.permissionDenied')
         toast.error(error.value)
         return false
       }
 
       const configRes = await fetch('/api/push/config')
       if (!configRes.ok)
-        throw new Error(await parseApiError(configRes, 'Push-Konfiguration konnte nicht geladen werden'))
+        throw new Error(await parseApiError(configRes, i18n.global.t('push.messages.loadConfigFailed')))
 
       const config = await configRes.json() as { supported: boolean, publicKey?: string }
       if (!config.publicKey)
-        throw new Error('Server liefert keinen VAPID Public Key')
+        throw new Error(i18n.global.t('push.messages.missingVapidKey'))
 
       let sub = await registration.pushManager.getSubscription()
       if (!sub) {
@@ -215,19 +216,19 @@ export function usePushNotifications() {
       })
 
       if (!subRes.ok)
-        throw new Error(await parseApiError(subRes, 'Push-Abo konnte nicht gespeichert werden'))
+        throw new Error(await parseApiError(subRes, i18n.global.t('push.messages.saveSubscriptionFailed')))
 
       const subData = await subRes.json() as { ok: true, preferences: PushPreferences }
       preferences.value = subData.preferences
       saveStoredPreferences(subData.preferences)
       isSubscribed.value = true
-      toast.success('Push-Benachrichtigungen aktiviert')
+      toast.success(i18n.global.t('push.messages.enabled'))
       return true
     }
     catch (err) {
       error.value = err instanceof Error
         ? err.message
-        : 'Push-Aktivierung fehlgeschlagen'
+        : i18n.global.t('push.messages.enableFailed')
       toast.error(error.value)
       return false
     }
@@ -260,13 +261,13 @@ export function usePushNotifications() {
       }
 
       isSubscribed.value = false
-      toast.success('Push-Benachrichtigungen deaktiviert')
+      toast.success(i18n.global.t('push.messages.disabled'))
       return true
     }
     catch (err) {
       error.value = err instanceof Error
         ? err.message
-        : 'Deaktivierung fehlgeschlagen'
+        : i18n.global.t('push.messages.disableFailed')
       toast.error(error.value)
       return false
     }
@@ -313,12 +314,12 @@ export function usePushNotifications() {
       })
 
       if (!res.ok) {
-        const message = await parseApiError(res, 'Einstellungen konnten nicht gespeichert werden')
+        const message = await parseApiError(res, i18n.global.t('push.messages.savePrefsFailed'))
         toast.error(message)
       }
     }
     catch {
-      toast.error('Einstellungen konnten nicht mit dem Server synchronisiert werden')
+      toast.error(i18n.global.t('push.messages.syncPrefsFailed'))
     }
   }
 
@@ -334,7 +335,7 @@ export function usePushNotifications() {
         : null
       if (!sub) {
         isSubscribed.value = false
-        toast.error('Kein aktives Push-Abo gefunden')
+        toast.error(i18n.global.t('push.messages.noActiveSubscription'))
         return
       }
 
@@ -347,15 +348,15 @@ export function usePushNotifications() {
       if (!res.ok) {
         if (res.status === 410 || res.status === 404)
           isSubscribed.value = false
-        throw new Error(await parseApiError(res, 'Test-Benachrichtigung fehlgeschlagen'))
+        throw new Error(await parseApiError(res, i18n.global.t('push.messages.testFailed')))
       }
 
-      toast.success('Test-Benachrichtigung gesendet')
+      toast.success(i18n.global.t('push.messages.testSent'))
     }
     catch (err) {
       toast.error(err instanceof Error
         ? err.message
-        : 'Test-Benachrichtigung fehlgeschlagen')
+        : i18n.global.t('push.messages.testFailed'))
     }
     finally {
       isTesting.value = false

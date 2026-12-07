@@ -122,8 +122,8 @@ describe('pushService', () => {
     expect(sender.mock.calls[0]![0].endpoint).toBe(SAMPLE_SUB.endpoint)
     expect(JSON.parse(sender.mock.calls[0]![1])).toMatchObject({
       event: 'print_finished',
-      title: 'Druck abgeschlossen',
-      body: 'voron_cube.3mf ist fertig.',
+      title: 'Print finished',
+      body: 'voron_cube.3mf has finished.',
     })
 
     // Active print -> FAILED notifies only SAMPLE_SUB_2
@@ -134,7 +134,7 @@ describe('pushService', () => {
     expect(sender.mock.calls[0]![0].endpoint).toBe(SAMPLE_SUB_2.endpoint)
     expect(JSON.parse(sender.mock.calls[0]![1])).toMatchObject({
       event: 'print_failed',
-      title: 'Druck fehlgeschlagen',
+      title: 'Print failed',
     })
   })
 

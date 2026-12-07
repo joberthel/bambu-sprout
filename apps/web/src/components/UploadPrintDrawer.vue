@@ -11,6 +11,7 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -72,6 +73,7 @@ const emit = defineEmits<{
   'uploaded': [payload: { file: PrinterFile, startedPrint: boolean }]
 }>()
 
+const { t } = useI18n()
 const baseId = useId()
 const fileInputId = `${baseId}-file`
 const startAfterUploadId = `${baseId}-start-after-upload`
@@ -119,7 +121,7 @@ const plateValidationError = computed(() => {
   if (!startAfterUpload.value || !isSelectedThreeMf.value)
     return null
   return parsedPlateNumber.value === null
-    ? 'Enter a whole build plate number between 1 and 32.'
+    ? t('common.validation.plateNumber')
     : null
 })
 
@@ -139,9 +141,13 @@ const storageCapacityWarning = computed(() => {
   if (!file || !pool.available || pool.totalKb <= 0)
     return null
   if (file.size > pool.freeKb * 1024) {
-    return `File (${formatFileSize(file.size)}) exceeds free space (${formatCapacityKb(pool.freeKb)}) on ${targetStorage.value === 'internal'
-      ? 'Internal Storage'
-      : 'USB Stick'}.`
+    return t('files.upload.capacityWarning', {
+      fileSize: formatFileSize(file.size),
+      freeSpace: formatCapacityKb(pool.freeKb),
+      storage: targetStorage.value === 'internal'
+        ? t('common.storage.internalStorage')
+        : t('common.storage.usbStick'),
+    })
   }
   return null
 })
@@ -152,13 +158,15 @@ const wasFilenameSanitized = computed(() =>
 
 const uploadPhaseLabel = computed(() => {
   if (uploadPhase.value === 'starting')
-    return 'Starting print...'
+    return t('files.upload.phases.starting')
   if (uploadPhase.value === 'transferring') {
-    return targetStorage.value === 'internal'
-      ? 'Writing to Internal Storage...'
-      : 'Writing to USB Stick...'
+    return t('files.upload.phases.writing', {
+      storage: targetStorage.value === 'internal'
+        ? t('common.storage.internalStorage')
+        : t('common.storage.usbStick'),
+    })
   }
-  return `Uploading... ${uploadPercent.value}%`
+  return t('files.upload.phases.uploading', { percent: uploadPercent.value })
 })
 
 function resolveDefaultStorage(): StorageSource {
@@ -213,14 +221,14 @@ function handlePickedFile(file: File | null | undefined): void {
   if (!sanitized) {
     selectedFile.value = null
     targetFilename.value = ''
-    uploadError.value = 'Select a sliced .3mf, .gcode.3mf, or .gcode file.'
+    uploadError.value = t('files.upload.errors.invalidFileType')
     return
   }
 
   if (file.size <= 0) {
     selectedFile.value = null
     targetFilename.value = ''
-    uploadError.value = 'The selected file is empty.'
+    uploadError.value = t('files.upload.errors.emptyFile')
     return
   }
 
@@ -305,20 +313,20 @@ function uploadFileViaXhr(file: File, filename: string, storage: StorageSource):
 
       const errorMessage = typeof payload?.error === 'string' && payload.error.trim().length > 0
         ? payload.error
-        : `Upload failed (${xhr.status})`
+        : t('files.upload.errors.uploadFailed', { status: xhr.status })
       reject(new Error(errorMessage))
     }
 
     xhr.onerror = () => {
       if (activeXhr === xhr)
         activeXhr = null
-      reject(new Error('Network error while uploading file'))
+      reject(new Error(t('files.upload.errors.networkError')))
     }
 
     xhr.onabort = () => {
       if (activeXhr === xhr)
         activeXhr = null
-      reject(new DOMException('Upload cancelled', 'AbortError'))
+      reject(new DOMException(t('files.upload.errors.uploadCancelled'), 'AbortError'))
     }
 
     xhr.send(file)
@@ -347,7 +355,7 @@ async function submitUpload(): Promise<void> {
   if (startAfterUpload.value && isSelectedThreeMf.value) {
     const parsedPlate = parsePlateNumber(plateNumber.value)
     if (parsedPlate === null) {
-      uploadError.value = 'Enter a whole build plate number between 1 and 32.'
+      uploadError.value = t('common.validation.plateNumber')
       return
     }
     validatedPlate = parsedPlate
@@ -364,7 +372,7 @@ async function submitUpload(): Promise<void> {
 
     if (startAfterUpload.value) {
       if (!canAutoStartPrint.value)
-        throw new Error('File uploaded, but the printer is currently busy or offline and cannot start printing.')
+        throw new Error(t('files.upload.errors.printerBusyAfterUpload'))
 
       uploadPhase.value = 'starting'
       const controller = new AbortController()
@@ -386,8 +394,8 @@ async function submitUpload(): Promise<void> {
       })
 
       if (!response.ok) {
-        const msg = await readApiError(response, 'Failed to start print')
-        throw new Error(`File uploaded, but failed to start print: ${msg}`)
+        const msg = await readApiError(response, t('files.browser.errors.startPrintFailed'))
+        throw new Error(t('files.upload.errors.startFailedAfterUpload', { message: msg }))
       }
     }
 
@@ -408,7 +416,7 @@ async function submitUpload(): Promise<void> {
       return
     uploadError.value = err instanceof Error
       ? err.message
-      : 'Failed to upload file'
+      : t('files.upload.errors.genericUploadFailed')
   }
   finally {
     printAbortController = null
@@ -465,9 +473,9 @@ onBeforeUnmount(() => {
   >
     <DrawerContent class="mx-auto max-w-2xl max-h-[85dvh]">
       <DrawerHeader>
-        <DrawerTitle>Upload Sliced File</DrawerTitle>
+        <DrawerTitle>{{ t('files.upload.title') }}</DrawerTitle>
         <DrawerDescription>
-          Send a .3mf, .gcode.3mf, or .gcode file to printer storage
+          {{ t('files.upload.description') }}
         </DrawerDescription>
       </DrawerHeader>
 
@@ -501,10 +509,10 @@ onBeforeUnmount(() => {
             >
               <Upload class="mx-auto size-6 text-primary" aria-hidden="true" />
               <p class="mt-2 text-xs font-medium text-foreground">
-                Choose or drop a sliced file
+                {{ t('files.upload.dropTitle') }}
               </p>
               <p class="mt-0.5 text-[11px] text-muted-foreground">
-                Supports .3mf, .gcode.3mf, and .gcode
+                {{ t('files.upload.dropSubtitle') }}
               </p>
               <Button
                 type="button"
@@ -513,7 +521,7 @@ onBeforeUnmount(() => {
                 class="mt-3"
                 @click="fileInputRef?.click()"
               >
-                Browse Files
+                {{ t('files.upload.browseFiles') }}
               </Button>
             </div>
 
@@ -532,7 +540,7 @@ onBeforeUnmount(() => {
                   type="button"
                   variant="ghost"
                   size="icon-xs"
-                  aria-label="Remove selected file"
+                  :aria-label="t('files.upload.removeFileAria')"
                   :disabled="uploading"
                   class="shrink-0 text-muted-foreground"
                   @click="clearSelectedFile"
@@ -547,7 +555,7 @@ onBeforeUnmount(() => {
                 <span class="tabular-nums">{{ formatFileSize(selectedFile.size) }}</span>
               </div>
               <p v-if="wasFilenameSanitized" class="text-[11px] text-amber-600 dark:text-amber-300/90">
-                Filename adjusted from "{{ selectedFile.name }}" for printer compatibility.
+                {{ t('files.upload.filenameAdjusted', { name: selectedFile.name }) }}
               </p>
             </div>
           </div>
@@ -555,14 +563,14 @@ onBeforeUnmount(() => {
           <!-- Target Storage -->
           <div class="space-y-1.5">
             <span class="block text-xs font-medium text-foreground">
-              Target Storage
+              {{ t('files.upload.targetStorage') }}
             </span>
             <ToggleGroup
               type="single"
               :model-value="targetStorage"
               variant="outline"
               :spacing="2"
-              aria-label="Target printer storage"
+              :aria-label="t('files.upload.targetStorageAria')"
               class="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
               @update:model-value="handleTargetStorageChange"
             >
@@ -574,11 +582,11 @@ onBeforeUnmount(() => {
                 <span class="flex items-center gap-2">
                   <HardDrive class="size-4 shrink-0 text-sky-400" aria-hidden="true" />
                   <span>
-                    <span class="block text-xs font-medium">Internal Storage</span>
+                    <span class="block text-xs font-medium">{{ t('common.storage.internalStorage') }}</span>
                     <span class="block text-[11px] font-normal text-muted-foreground">
                       {{ storage.internal.available
-                        ? (storage.internal.totalKb > 0 ? `${formatCapacityKb(storage.internal.freeKb)} free` : 'Available')
-                        : 'Unavailable' }}
+                        ? (storage.internal.totalKb > 0 ? t('common.storage.freeShort', { free: formatCapacityKb(storage.internal.freeKb) }) : t('common.storage.available'))
+                        : t('common.storage.unavailable') }}
                     </span>
                   </span>
                 </span>
@@ -592,11 +600,11 @@ onBeforeUnmount(() => {
                 <span class="flex items-center gap-2">
                   <Usb class="size-4 shrink-0 text-emerald-400" aria-hidden="true" />
                   <span>
-                    <span class="block text-xs font-medium">USB Stick</span>
+                    <span class="block text-xs font-medium">{{ t('common.storage.usbStick') }}</span>
                     <span class="block text-[11px] font-normal text-muted-foreground">
                       {{ storage.usb.available
-                        ? (storage.usb.totalKb > 0 ? `${formatCapacityKb(storage.usb.freeKb)} free` : 'Available')
-                        : 'Not inserted' }}
+                        ? (storage.usb.totalKb > 0 ? t('common.storage.freeShort', { free: formatCapacityKb(storage.usb.freeKb) }) : t('common.storage.available'))
+                        : t('common.storage.notInserted') }}
                     </span>
                   </span>
                 </span>
@@ -609,7 +617,7 @@ onBeforeUnmount(() => {
             >
               <AlertCircle class="size-4" />
               <AlertDescription class="text-xs text-current">
-                No printer storage detected. Wait for telemetry or insert a USB stick.
+                {{ t('files.upload.noStorageAlert') }}
               </AlertDescription>
             </Alert>
             <Alert
@@ -633,11 +641,11 @@ onBeforeUnmount(() => {
               :class="canAutoStartPrint && !uploading ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'"
             >
               <div class="space-y-0.5">
-                <span class="block text-xs font-medium text-foreground">Start print after upload</span>
+                <span class="block text-xs font-medium text-foreground">{{ t('files.upload.startAfterUpload.title') }}</span>
                 <span class="block text-[11px] font-normal text-muted-foreground">
                   {{ canAutoStartPrint
-                    ? 'Automatically launch this job once uploaded'
-                    : 'Finish or stop the active print first to auto-start' }}
+                    ? t('files.upload.startAfterUpload.readyHint')
+                    : t('files.upload.startAfterUpload.busyHint') }}
                 </span>
               </div>
               <Switch
@@ -669,7 +677,7 @@ onBeforeUnmount(() => {
             </div>
             <Progress
               :model-value="uploadPercent"
-              aria-label="Upload progress"
+              :aria-label="t('files.upload.progressAria')"
               class="h-1.5 **:data-[slot=progress-indicator]:bg-emerald-500"
             />
           </div>
@@ -693,7 +701,7 @@ onBeforeUnmount(() => {
             class="h-10 w-full sm:w-auto"
             @click="closeDrawer"
           >
-            {{ uploading ? 'Cancel Upload' : 'Cancel' }}
+            {{ uploading ? t('files.upload.buttons.cancelUpload') : t('common.actions.cancel') }}
           </Button>
           <Button
             type="submit"
@@ -705,8 +713,8 @@ onBeforeUnmount(() => {
             <Upload v-else class="size-3.5" />
             <span>
               {{ uploading
-                ? (startAfterUpload ? 'Uploading & Starting...' : 'Uploading...')
-                : (startAfterUpload ? 'Upload & Print' : 'Upload File') }}
+                ? (startAfterUpload ? t('files.upload.buttons.uploadingAndStarting') : t('files.upload.buttons.uploading'))
+                : (startAfterUpload ? t('files.upload.buttons.uploadAndPrint') : t('files.upload.buttons.uploadFile')) }}
             </span>
           </Button>
         </DrawerFooter>

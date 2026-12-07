@@ -11,6 +11,7 @@ import {
   WifiOff,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import AmsStatus from '@/components/AmsStatus.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import ControlDrawer from '@/components/ControlDrawer.vue'
@@ -35,38 +36,39 @@ import { usePrinterWs } from '@/composables/usePrinterWs'
 
 interface NavTabItem {
   id: AppTab
-  label: string
-  mobileLabel: string
+  labelKey: string
+  mobileLabelKey: string
   icon: typeof Activity
 }
 
 const NAV_TABS: ReadonlyArray<NavTabItem> = [
   {
     id: 'live',
-    label: 'Live',
-    mobileLabel: 'Live',
+    labelKey: 'app.nav.live',
+    mobileLabelKey: 'app.nav.liveMobile',
     icon: Activity,
   },
   {
     id: 'slice',
-    label: 'Slice & Print',
-    mobileLabel: 'Slice',
+    labelKey: 'app.nav.slice',
+    mobileLabelKey: 'app.nav.sliceMobile',
     icon: Scissors,
   },
   {
     id: 'files',
-    label: 'Dateien & Media',
-    mobileLabel: 'Dateien',
+    labelKey: 'app.nav.files',
+    mobileLabelKey: 'app.nav.filesMobile',
     icon: FolderOpen,
   },
   {
     id: 'control',
-    label: 'Steuerung & AMS',
-    mobileLabel: 'Steuerung',
+    labelKey: 'app.nav.control',
+    mobileLabelKey: 'app.nav.controlMobile',
     icon: SlidersHorizontal,
   },
 ]
 
+const { t } = useI18n()
 const { telemetry, wsConnected, reconnecting, serverMeta } = usePrinterWs()
 const activeTab = ref<AppTab>('live')
 const commandPaletteOpen = ref(false)
@@ -111,18 +113,20 @@ async function toggleMockHmsAlert(): Promise<void> {
 const connectionSummary = computed(() => {
   if (wsConnected.value && telemetry.value.connected) {
     return {
-      label: 'Connected',
+      label: t('common.status.connected'),
       dotClass: 'bg-emerald-400',
     }
   }
   if (reconnecting.value || wsConnected.value) {
     return {
-      label: reconnecting.value ? 'Reconnecting' : 'Printer Offline',
+      label: reconnecting.value
+        ? t('common.status.reconnecting')
+        : t('app.connection.printerOffline'),
       dotClass: reconnecting.value ? 'animate-pulse bg-amber-400' : 'bg-amber-400',
     }
   }
   return {
-    label: 'Offline',
+    label: t('common.status.offline'),
     dotClass: 'bg-muted-foreground/50',
   }
 })
@@ -147,7 +151,7 @@ const connectionSummary = computed(() => {
           v-if="isOffline"
           class="text-xs text-amber-200"
         >
-          Device is offline. Live telemetry and controls will resume when connectivity returns.
+          {{ t('app.offlineBanner') }}
         </AlertDescription>
       </Alert>
 
@@ -159,7 +163,7 @@ const connectionSummary = computed(() => {
           <div class="flex items-center justify-between gap-2">
             <div class="flex min-w-0 items-center gap-2.5">
               <h1 class="truncate text-lg font-semibold tracking-tight text-foreground">
-                Bambu Sprout
+                {{ t('app.title') }}
               </h1>
             </div>
 
@@ -174,7 +178,7 @@ const connectionSummary = computed(() => {
                     variant="outline"
                     size="sm"
                     class="h-8 gap-1.5 rounded-full bg-card/80 px-2.5 text-xs font-normal text-foreground/90"
-                    aria-label="Connection status"
+                    :aria-label="t('app.connection.ariaLabel')"
                   >
                     <span
                       class="size-2 shrink-0 rounded-full"
@@ -185,7 +189,7 @@ const connectionSummary = computed(() => {
                       v-if="serverMeta.mock || serverMeta.readOnly"
                       class="hidden text-[10px] text-muted-foreground sm:inline"
                     >
-                      · {{ serverMeta.mock ? 'Mock' : 'RO' }}
+                      · {{ serverMeta.mock ? t('app.connection.mockBadgeShort') : t('app.connection.readOnlyBadgeShort') }}
                     </span>
                     <ChevronDown class="size-3 text-muted-foreground" />
                   </Button>
@@ -197,11 +201,11 @@ const connectionSummary = computed(() => {
                 >
                   <div class="space-y-2">
                     <p class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Connection Status
+                      {{ t('app.connection.title') }}
                     </p>
 
                     <div class="flex items-center justify-between">
-                      <span class="text-muted-foreground">WebSocket</span>
+                      <span class="text-muted-foreground">{{ t('app.connection.websocket') }}</span>
                       <span class="flex items-center gap-1.5 font-medium text-foreground">
                         <span
                           class="size-2 rounded-full"
@@ -211,18 +215,18 @@ const connectionSummary = computed(() => {
                               ? 'animate-pulse bg-amber-400'
                               : 'bg-muted-foreground/50'"
                         />
-                        {{ wsConnected ? 'Connected' : reconnecting ? 'Reconnecting' : 'Offline' }}
+                        {{ wsConnected ? t('common.status.connected') : reconnecting ? t('common.status.reconnecting') : t('common.status.offline') }}
                       </span>
                     </div>
 
                     <div class="flex items-center justify-between">
-                      <span class="text-muted-foreground">Printer MQTT</span>
+                      <span class="text-muted-foreground">{{ t('app.connection.printerMqtt') }}</span>
                       <span class="flex items-center gap-1.5 font-medium text-foreground">
                         <span
                           class="size-2 rounded-full"
                           :class="wsConnected && telemetry.connected ? 'bg-emerald-400' : 'bg-muted-foreground/50'"
                         />
-                        {{ !wsConnected ? 'Unknown' : telemetry.connected ? 'Connected' : 'Offline' }}
+                        {{ !wsConnected ? t('common.status.unknown') : telemetry.connected ? t('common.status.connected') : t('common.status.offline') }}
                       </span>
                     </div>
 
@@ -230,7 +234,7 @@ const connectionSummary = computed(() => {
                       v-if="telemetry.wifiSignal"
                       class="flex items-center justify-between"
                     >
-                      <span class="text-muted-foreground">Wi-Fi Signal</span>
+                      <span class="text-muted-foreground">{{ t('app.connection.wifiSignal') }}</span>
                       <span class="flex items-center gap-1.5 font-medium tabular-nums text-foreground">
                         <Wifi class="size-3.5 text-emerald-400" />
                         {{ telemetry.wifiSignal }}
@@ -247,14 +251,14 @@ const connectionSummary = computed(() => {
                           variant="outline"
                           class="border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300"
                         >
-                          Mock Mode
+                          {{ t('app.connection.mockMode') }}
                         </Badge>
                         <Badge
                           v-if="serverMeta.readOnly"
                           variant="outline"
                           class="border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-300"
                         >
-                          Read-Only
+                          {{ t('app.connection.readOnly') }}
                         </Badge>
                       </div>
 
@@ -267,7 +271,7 @@ const connectionSummary = computed(() => {
                         class="w-full border-violet-500/30 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20 hover:text-violet-200"
                         @click="toggleMockHmsAlert"
                       >
-                        {{ telemetry.hms.length > 0 ? 'Clear Sample HMS' : 'Test Sample HMS' }}
+                        {{ telemetry.hms.length > 0 ? t('app.connection.clearSampleHms') : t('app.connection.testSampleHms') }}
                       </Button>
                     </div>
                   </template>
@@ -280,7 +284,7 @@ const connectionSummary = computed(() => {
                 variant="outline"
                 size="sm"
                 class="hidden h-8 gap-1 px-2.5 text-xs text-muted-foreground hover:text-foreground md:inline-flex"
-                aria-label="Open command palette"
+                :aria-label="t('app.commandPalette.openAriaLabel')"
                 @click="commandPaletteOpen = true"
               >
                 <CommandIcon class="size-3.5" />
@@ -302,7 +306,7 @@ const connectionSummary = computed(() => {
                   :is="tab.icon"
                   class="size-3.5"
                 />
-                <span>{{ tab.label }}</span>
+                <span>{{ t(tab.labelKey) }}</span>
               </TabsTrigger>
             </TabsList>
           </div>
@@ -381,7 +385,7 @@ const connectionSummary = computed(() => {
 
     <!-- Mobile Fixed Bottom Navigation Bar -->
     <nav
-      aria-label="Primary navigation"
+      :aria-label="t('app.nav.primaryAriaLabel')"
       class="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-background/95 backdrop-blur-md md:hidden pb-[env(safe-area-inset-bottom,0px)]"
     >
       <div class="mx-auto grid max-w-5xl grid-cols-4">
@@ -400,7 +404,7 @@ const connectionSummary = computed(() => {
             :is="tab.icon"
             class="size-4"
           />
-          <span>{{ tab.mobileLabel }}</span>
+          <span>{{ t(tab.mobileLabelKey) }}</span>
         </button>
       </div>
     </nav>

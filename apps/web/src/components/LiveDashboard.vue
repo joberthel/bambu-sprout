@@ -19,6 +19,7 @@ import {
   Thermometer,
 } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import CameraFeed from '@/components/CameraFeed.vue'
 import TemperaturePillPopover from '@/components/TemperaturePillPopover.vue'
 import {
@@ -69,6 +70,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   navigate: [tab: 'slice' | 'files' | 'control']
 }>()
+
+const { t } = useI18n()
 
 const ACTIVE_STATES = new Set([
   'RUNNING',
@@ -166,7 +169,7 @@ function normalizeHex(raw?: string): string | null {
 }
 
 function formatTrayName(tray: AmsTrayState): string {
-  return tray.traySubBrands?.trim() || tray.trayType?.trim() || 'Empty'
+  return tray.traySubBrands?.trim() || tray.trayType?.trim() || t('common.status.empty')
 }
 
 function isTrayPopulated(tray: AmsTrayState): boolean {
@@ -209,7 +212,7 @@ const activeFilament = computed<ActiveFilamentInfo | null>(() => {
   const ext = props.telemetry.externalSpool
   if (ext && isTrayPopulated(ext)) {
     return {
-      slotLabel: 'Ext',
+      slotLabel: t('dashboard.amsOverview.externalShort'),
       material: formatTrayName(ext),
       colorHex: normalizeHex(ext.trayColor),
       remain: typeof ext.remain === 'number' && ext.remain >= 0
@@ -299,13 +302,13 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
         <Card class="flex h-full flex-col justify-between">
           <CardHeader>
             <CardDescription class="text-[11px] uppercase tracking-wider">
-              Active Job
+              {{ t('dashboard.activeJob.heading') }}
             </CardDescription>
             <CardTitle
               class="truncate text-base font-semibold"
-              :title="telemetry.jobName || 'Active print'"
+              :title="telemetry.jobName || t('dashboard.activeJob.fallbackTitle')"
             >
-              {{ telemetry.jobName || 'Active print' }}
+              {{ telemetry.jobName || t('dashboard.activeJob.fallbackTitle') }}
             </CardTitle>
             <CardAction>
               <Badge
@@ -321,12 +324,12 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
             <div class="space-y-3">
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between text-xs">
-                  <span class="text-muted-foreground">Progress</span>
+                  <span class="text-muted-foreground">{{ t('dashboard.activeJob.progress') }}</span>
                   <span class="font-semibold tabular-nums text-foreground">{{ clampedProgress }}%</span>
                 </div>
                 <Progress
                   :model-value="clampedProgress"
-                  aria-label="Print progress"
+                  :aria-label="t('dashboard.activeJob.progressAriaLabel')"
                   class="h-2.5"
                   :class="progressBarClass"
                 />
@@ -337,7 +340,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                   <Clock class="size-3.5 shrink-0 text-muted-foreground" />
                   <div class="min-w-0">
                     <p class="text-[11px] text-muted-foreground">
-                      ETA
+                      {{ t('dashboard.activeJob.eta') }}
                     </p>
                     <p class="font-medium tabular-nums text-foreground">
                       {{ formattedEta }}
@@ -348,7 +351,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                   <Layers class="size-3.5 shrink-0 text-muted-foreground" />
                   <div class="min-w-0">
                     <p class="text-[11px] text-muted-foreground">
-                      Layer
+                      {{ t('dashboard.activeJob.layer') }}
                     </p>
                     <p class="font-medium tabular-nums text-foreground">
                       {{ layerSummary }}
@@ -379,12 +382,12 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                   />
                   <span>
                     {{ pendingAction === 'pause'
-                      ? 'Pausing...'
+                      ? t('dashboard.activeJob.pausing')
                       : pendingAction === 'resume'
-                        ? 'Resuming...'
+                        ? t('dashboard.activeJob.resuming')
                         : isPaused
-                          ? 'Resume'
-                          : 'Pause' }}
+                          ? t('common.actions.resume')
+                          : t('common.actions.pause') }}
                   </span>
                 </Button>
 
@@ -396,14 +399,14 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                   @click="stopDialogOpen = true"
                 >
                   <Square class="size-3.5" />
-                  <span>Stop</span>
+                  <span>{{ t('common.actions.stop') }}</span>
                 </Button>
               </div>
 
               <div class="space-y-1.5">
                 <p class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   <Gauge class="size-3.5" />
-                  <span>Print Speed</span>
+                  <span>{{ t('dashboard.activeJob.printSpeed') }}</span>
                 </p>
                 <ToggleGroup
                   type="single"
@@ -411,7 +414,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                   :spacing="1"
                   :model-value="String(telemetry.speedLevel)"
                   :disabled="controlsDisabled"
-                  aria-label="Print speed"
+                  :aria-label="t('dashboard.activeJob.printSpeedAriaLabel')"
                   class="grid w-full grid-cols-4 gap-1.5"
                   @update:model-value="(v) => { if (v) handleSpeedChange(Number(v) as PrintSpeedLevel) }"
                 >
@@ -421,7 +424,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                     :value="String(option.level)"
                     class="h-8 w-full border-border bg-secondary/40 px-1.5 text-xs text-foreground hover:bg-secondary data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground"
                   >
-                    {{ option.label }}
+                    {{ t(option.labelKey) }}
                   </ToggleGroupItem>
                 </ToggleGroup>
               </div>
@@ -448,7 +451,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
               />
             </EmptyMedia>
             <EmptyTitle>
-              {{ telemetry.gcodeState === 'FINISH' ? 'Druck abgeschlossen' : 'Drucker bereit' }}
+              {{ telemetry.gcodeState === 'FINISH' ? t('dashboard.idleHub.printFinished') : t('dashboard.idleHub.printerReady') }}
             </EmptyTitle>
           </EmptyHeader>
 
@@ -460,7 +463,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
             >
               <span class="flex items-center gap-2.5">
                 <Scissors class="size-4 shrink-0" />
-                <span>Modell slicen &amp; drucken</span>
+                <span>{{ t('dashboard.idleHub.sliceAndPrint') }}</span>
               </span>
               <ChevronRight class="size-4 shrink-0 opacity-75" />
             </Button>
@@ -473,7 +476,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                 @click="emit('navigate', 'files')"
               >
                 <FolderOpen class="size-4 shrink-0" />
-                <span class="truncate">Datei drucken</span>
+                <span class="truncate">{{ t('dashboard.idleHub.printFile') }}</span>
               </Button>
 
               <Button
@@ -483,7 +486,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                 @click="emit('navigate', 'control')"
               >
                 <SlidersHorizontal class="size-4 shrink-0" />
-                <span class="truncate">Steuern</span>
+                <span class="truncate">{{ t('dashboard.idleHub.controls') }}</span>
               </Button>
             </div>
           </EmptyContent>
@@ -495,7 +498,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
     <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
       <TemperaturePillPopover
         target="nozzle"
-        label="Nozzle"
+        :label="t('dashboard.temperatures.nozzle')"
         :current-temp="telemetry.nozzleTemp"
         :target-temp="telemetry.nozzleTargetTemp"
         :disabled="!printerConnected || readOnly"
@@ -504,7 +507,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
 
       <TemperaturePillPopover
         target="bed"
-        label="Heatbed"
+        :label="t('dashboard.temperatures.heatbed')"
         :current-temp="telemetry.bedTemp"
         :target-temp="telemetry.bedTargetTemp"
         :disabled="!printerConnected || readOnly"
@@ -513,14 +516,14 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
       <div class="col-span-2 flex flex-col justify-between gap-1 rounded-xl border border-border/80 bg-card/80 px-3 py-2.5 sm:col-span-1">
         <span class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <Thermometer class="size-3.5 text-muted-foreground" />
-          <span>Chamber</span>
+          <span>{{ t('dashboard.temperatures.chamber') }}</span>
         </span>
         <div class="flex items-baseline justify-between gap-2">
           <span class="text-base font-semibold tabular-nums text-foreground">
             {{ telemetry.chamberTemp.toFixed(1) }}°C
           </span>
           <span class="text-[11px] text-muted-foreground">
-            Enclosure
+            {{ t('dashboard.temperatures.enclosure') }}
           </span>
         </div>
       </div>
@@ -534,17 +537,17 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
       <div class="flex flex-wrap items-center gap-3 text-xs">
         <span class="flex items-center gap-1.5 text-muted-foreground">
           <Fan class="size-3.5 text-sky-400" />
-          <span>Cooling</span>
+          <span>{{ t('dashboard.fans.cooling') }}</span>
           <span class="font-semibold tabular-nums text-foreground">{{ telemetry.coolingFanSpeed }}%</span>
         </span>
         <span class="flex items-center gap-1.5 text-muted-foreground">
           <Fan class="size-3.5" />
-          <span>Aux</span>
+          <span>{{ t('dashboard.fans.aux') }}</span>
           <span class="font-semibold tabular-nums text-foreground">{{ telemetry.auxFanSpeed }}%</span>
         </span>
         <span class="flex items-center gap-1.5 text-muted-foreground">
           <Fan class="size-3.5" />
-          <span>Chamber</span>
+          <span>{{ t('dashboard.fans.chamber') }}</span>
           <span class="font-semibold tabular-nums text-foreground">{{ telemetry.chamberFanSpeed }}%</span>
         </span>
       </div>
@@ -576,7 +579,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
       <CardHeader class="pb-2">
         <CardTitle class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           <Disc3 class="size-3.5 text-primary" />
-          <span>AMS &amp; Filament</span>
+          <span>{{ t('dashboard.amsOverview.title') }}</span>
         </CardTitle>
         <CardAction>
           <Button
@@ -586,7 +589,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
             class="h-7 text-xs text-muted-foreground hover:text-foreground"
             @click="emit('navigate', 'control')"
           >
-            Details
+            {{ t('common.actions.details') }}
           </Button>
         </CardAction>
       </CardHeader>
@@ -632,7 +635,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
                 ? { backgroundColor: normalizeHex(telemetry.externalSpool.trayColor)! }
                 : undefined"
             />
-            <span class="font-medium text-foreground">Ext</span>
+            <span class="font-medium text-foreground">{{ t('dashboard.amsOverview.externalShort') }}</span>
             <span class="truncate max-w-24">
               {{ formatTrayName(telemetry.externalSpool) }}
             </span>
@@ -643,7 +646,7 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
           v-else
           class="text-xs text-muted-foreground"
         >
-          No AMS units or external spool detected.
+          {{ t('dashboard.amsOverview.emptyMessage') }}
         </p>
       </CardContent>
     </Card>
@@ -655,21 +658,21 @@ async function handleSpeedChange(level: PrintSpeedLevel): Promise<void> {
     >
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Stop current print?</AlertDialogTitle>
+          <AlertDialogTitle>{{ t('dashboard.stopDialog.title') }}</AlertDialogTitle>
           <AlertDialogDescription>
-            This cannot be resumed. The active print job will be canceled immediately.
+            {{ t('dashboard.stopDialog.description') }}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel :disabled="pendingAction === 'stop'">
-            Keep Printing
+            {{ t('dashboard.stopDialog.keepPrinting') }}
           </AlertDialogCancel>
           <Button
             variant="destructive"
             :disabled="pendingAction === 'stop' || controlsDisabled || !isActiveMode"
             @click="confirmStop"
           >
-            {{ pendingAction === 'stop' ? 'Stopping...' : 'Stop Print' }}
+            {{ pendingAction === 'stop' ? t('dashboard.stopDialog.stopping') : t('dashboard.stopDialog.confirmStop') }}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

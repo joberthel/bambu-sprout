@@ -1,0 +1,117 @@
+{
+  "browser": {
+    "title": "Printer Storage",
+    "uploadButton": "Upload",
+    "uploadTitle": "Upload sliced .3mf or .gcode file",
+    "internalUsedAria": "Internal storage used",
+    "usbUsedAria": "USB stick storage used",
+    "sectionsAria": "Printer storage sections",
+    "tabs": {
+      "prints": "Prints",
+      "timelapses": "Timelapses"
+    },
+    "filters": {
+      "ariaLabel": "Filter by storage source",
+      "all": "All",
+      "internal": "Internal",
+      "usb": "USB"
+    },
+    "folders": {
+      "history": "History",
+      "builtIn": "Built-in"
+    },
+    "search": {
+      "labelPrints": "Filter print files",
+      "labelTimelapses": "Filter timelapses",
+      "placeholderPrints": "Search .3mf or .gcode files...",
+      "placeholderTimelapses": "Search timelapses...",
+      "clearAria": "Clear search"
+    },
+    "dismissNotificationAria": "Dismiss notification",
+    "loadingPrintsAria": "Loading print files",
+    "loadingTimelapsesAria": "Loading timelapses",
+    "emptyPrints": "No .3mf or .gcode files found on printer storage.",
+    "emptyPrintsSearch": "No print files match \"{query}\".",
+    "emptyPrintsStorage": "No print files found on {storage} storage.",
+    "emptyTimelapses": "No timelapse videos found on printer storage.",
+    "emptyTimelapsesSearch": "No timelapses match \"{query}\".",
+    "emptyTimelapsesStorage": "No timelapses found on {storage} storage.",
+    "thumbnailAlt": "{name} thumbnail",
+    "printButton": "Print",
+    "printButtonAria": "Print {name}",
+    "timelapsePreviewAria": "Timelapse preview: {name}",
+    "previewTimelapseAria": "Preview {name}",
+    "hidePreviewAria": "Hide preview for {name}",
+    "downloadAria": "Download {name}",
+    "errors": {
+      "readFailed": "Failed to read files from printer storage",
+      "storageUnreachable": "Unable to reach printer storage",
+      "startPrintFailed": "Failed to start print"
+    },
+    "success": {
+      "uploadedAndStarted": "Uploaded & started print: {name}",
+      "uploadedTo": "Uploaded to {storage}: {name}",
+      "printStarted": "Print started: {name}"
+    },
+    "drawer": {
+      "title": "Start Print",
+      "fallbackDescription": "Configure print options",
+      "starting": "Starting...",
+      "submit": "Start Print"
+    }
+  },
+  "upload": {
+    "title": "Upload Sliced File",
+    "description": "Send a .3mf, .gcode.3mf, or .gcode file to printer storage",
+    "dropTitle": "Choose or drop a sliced file",
+    "dropSubtitle": "Supports .3mf, .gcode.3mf, and .gcode",
+    "browseFiles": "Browse Files",
+    "removeFileAria": "Remove selected file",
+    "filenameAdjusted": "Filename adjusted from \"{name}\" for printer compatibility.",
+    "targetStorage": "Target Storage",
+    "targetStorageAria": "Target printer storage",
+    "noStorageAlert": "No printer storage detected. Wait for telemetry or insert a USB stick.",
+    "capacityWarning": "File ({fileSize}) exceeds free space ({freeSpace}) on {storage}.",
+    "startAfterUpload": {
+      "title": "Start print after upload",
+      "readyHint": "Automatically launch this job once uploaded",
+      "busyHint": "Finish or stop the active print first to auto-start"
+    },
+    "progressAria": "Upload progress",
+    "phases": {
+      "starting": "Starting print...",
+      "writing": "Writing to {storage}...",
+      "uploading": "Uploading... {percent}%"
+    },
+    "buttons": {
+      "cancelUpload": "Cancel Upload",
+      "uploadingAndStarting": "Uploading & Starting...",
+      "uploading": "Uploading...",
+      "uploadAndPrint": "Upload & Print",
+      "uploadFile": "Upload File"
+    },
+    "errors": {
+      "invalidFileType": "Select a sliced .3mf, .gcode.3mf, or .gcode file.",
+      "emptyFile": "The selected file is empty.",
+      "uploadFailed": "Upload failed ({status})",
+      "networkError": "Network error while uploading file",
+      "uploadCancelled": "Upload cancelled",
+      "printerBusyAfterUpload": "File uploaded, but the printer is currently busy or offline and cannot start printing.",
+      "startFailedAfterUpload": "File uploaded, but failed to start print: {message}",
+      "genericUploadFailed": "Failed to upload file"
+    }
+  },
+  "gcodePreview": {
+    "canvasAria": "Interactive 3D G-code layer preview",
+    "webglUnavailable": "3D WebGL preview is unavailable on this device.",
+    "layerBadge": "Layer {current} / {total}",
+    "resetCameraAria": "Reset 3D camera",
+    "controlsHint": "Drag to orbit · Pinch / scroll to zoom",
+    "previousLayerAria": "Previous layer",
+    "layerSliderAria": "Preview layer",
+    "nextLayerAria": "Next layer",
+    "singleLayerOnly": "Single Layer Only",
+    "travelMoves": "Travel Moves",
+    "extrusion3d": "3D Extrusion"
+  }
+}

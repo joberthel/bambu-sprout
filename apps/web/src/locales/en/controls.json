@@ -1,0 +1,70 @@
+{
+  "controls": {
+    "title": "Printer Controls",
+    "readOnlyAlert": "Read-only mode is active. Printer controls are disabled.",
+    "offlineAlert": "Printer is offline. Controls will unlock when connected.",
+    "temperatures": {
+      "heading": "Temperatures",
+      "rangeBadge": "Nozzle 0–{nozzleMax}°C · Bed 0–{bedMax}°C",
+      "nozzleTarget": "Nozzle Target",
+      "bedTarget": "Heatbed Target"
+    },
+    "printSpeed": {
+      "heading": "Print Speed",
+      "ariaLabel": "Print speed"
+    },
+    "fans": {
+      "heading": "Fans"
+    },
+    "jog": {
+      "heading": "Jog & Homing",
+      "stepSize": "Step size",
+      "stepSizeAriaLabel": "Jog step size",
+      "moveAxisAriaLabel": "Move {axis} {sign}{step} mm",
+      "homeAllAriaLabel": "Home all axes",
+      "homeLabel": "Home"
+    }
+  },
+  "ams": {
+    "title": "AMS & Filament",
+    "unitTitle": "AMS #{num}",
+    "noTelemetry": "No AMS or external spool telemetry received yet.",
+    "dryingLeft": "Drying · {time} left",
+    "externalLoaded": "External spool loaded",
+    "slotLoaded": "Slot {slot} loaded",
+    "slotNumberLoaded": "Slot #{num} loaded",
+    "humidityLevelRh": "{rh}% RH (Level {level}/5)",
+    "humidityRh": "{rh}% RH",
+    "humidityLevel": "Level {level}/5 · {label}",
+    "humidityTooltip": "Silica status: {label} ({level}/5)",
+    "relativeHumidity": "Relative humidity",
+    "humidity": {
+      "wet": "Wet",
+      "moderate": "Moderate",
+      "good": "Good",
+      "dry": "Dry",
+      "unknown": "Unknown"
+    },
+    "swatchAriaLabel": "{label} color swatch",
+    "emptySlotAriaLabel": "Empty slot",
+    "filamentFallback": "Filament",
+    "rfid": "RFID",
+    "remainingFilamentAriaLabel": "{slot} remaining filament",
+    "externalSpool": "External Spool",
+    "externalSpoolLoaded": "Loaded",
+    "externalSwatchAriaLabel": "{label} color swatch",
+    "externalRemainingAriaLabel": "External spool remaining filament"
+  },
+  "camera": {
+    "lightReadOnly": "Chamber light (read-only)",
+    "lightOffline": "Chamber light (printer offline)",
+    "light": "Chamber light",
+    "live": "LIVE",
+    "unavailableTitle": "Camera stream unavailable",
+    "unavailableHint": "Make sure go2rtc is running and LAN Only Liveview is enabled on the printer.",
+    "retryStream": "Retry stream",
+    "reloadStream": "Reload camera stream",
+    "exitFullscreen": "Exit fullscreen",
+    "enterFullscreen": "Enter fullscreen"
+  }
+}

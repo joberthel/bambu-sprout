@@ -1,0 +1,173 @@
+{
+  "title": "Bambu Studio Slicer",
+  "badge": {
+    "unavailable": "Unavailable",
+    "mock": "Mock Slicer",
+    "bambuStudio": "Bambu Studio",
+    "ready": "Slicer Ready"
+  },
+  "mode": {
+    "ariaLabel": "Slicer mode",
+    "quick": "Quick Mode",
+    "expert": "Expert Mode"
+  },
+  "steps": {
+    "plate": {
+      "title": "Build Plate",
+      "description": "Models & 3D orientation"
+    },
+    "settings": {
+      "title": "Material & Settings",
+      "description": "AMS spools & profiles"
+    },
+    "preview": {
+      "title": "3D Preview & Print",
+      "description": "Inspect layers & start"
+    }
+  },
+  "unavailable": {
+    "title": "Slicer container is not reachable",
+    "descriptionPrefix": "Configure",
+    "descriptionOrRun": "(or run the",
+    "descriptionService": "Docker service, or use"
+  },
+  "step1": {
+    "dropTitle": "Drop 3D models here (.stl, .3mf, .obj, .step)",
+    "dropSubtitle": "Multi-select supported — automatic build plate arrangement",
+    "addObject": "+ Add object",
+    "selectModels": "Select models",
+    "objectsHeading": "Objects ({count} · {instances} instances)",
+    "clearAll": "Clear all",
+    "duplicateTitle": "Duplicate (+1)",
+    "removeObjectAria": "Remove object",
+    "nextButton": "Continue to Material & Settings"
+  },
+  "step2": {
+    "backToPlate": "Back to Build Plate",
+    "objectsOnPlateOne": "1 object on the build plate",
+    "objectsOnPlateMany": "{count} objects on the build plate"
+  },
+  "step3": {
+    "backToSettings": "Back to Settings",
+    "editPlate": "Edit Build Plate"
+  },
+  "filament": {
+    "heading": "Filaments (AMS 2 Pro & Profiles)",
+    "refreshTitle": "Refresh AMS filaments & profiles",
+    "refreshAria": "Refresh AMS filaments and profiles",
+    "addSlot": "Add slot",
+    "pickColorTitle": "Choose preview color",
+    "colorInputAria": "Color for {label}",
+    "removeSlotAria": "Remove filament slot",
+    "amsSpoolsLabel": "AMS 2 Pro Spools",
+    "manual": "Manual",
+    "materialFamilyLabel": "Material Family",
+    "materialPlaceholder": "Material",
+    "profileLabel": "Bambu Studio Filament Profile",
+    "profilePlaceholder": "Select filament profile...",
+    "profileSearchPlaceholder": "Search filament profile...",
+    "noProfileFound": "No profile found.",
+    "vendorBambu": "Bambu Lab",
+    "vendorOther": "Generic / Third-Party",
+    "allFamilies": "All",
+    "defaultSlotLabel": "Slot {num}",
+    "metaNozzle": "Nozzle {min}–{max}°C",
+    "metaBed": "Bed {temp}°C"
+  },
+  "settings": {
+    "heading": "Print Settings",
+    "machineLabel": "Printer / Nozzle",
+    "machinePlaceholder": "Select printer / nozzle",
+    "processLabel": "Process Preset",
+    "processPlaceholder": "Select process preset...",
+    "processSearchPlaceholder": "Search process preset...",
+    "noPresetFound": "No preset found.",
+    "bedTypeLabel": "Build Plate",
+    "bedTypePlaceholder": "Select build plate",
+    "layerHeightLabel": "Layer Height",
+    "layerHeightPresetsAria": "Layer height presets",
+    "fineSettingsSummary": "Fine Settings (Infill {infill}% · {walls} Walls · Brim · Supports)",
+    "infillDensity": "Infill Density",
+    "wallLoops": "Wall Loops",
+    "decreaseWallsAria": "Decrease wall loops",
+    "increaseWallsAria": "Increase wall loops",
+    "brim": "Brim",
+    "brimDisabled": "Disabled",
+    "brimTypeAria": "Brim type",
+    "brimWidth": "Brim Width",
+    "generateSupports": "Generate Supports",
+    "generateSupportsDesc": "Add breakaway or tree scaffolding under overhangs",
+    "supportStyle": "Support Style",
+    "supportStylePlaceholder": "Support style",
+    "supportNormal": "Normal (Auto)",
+    "supportTree": "Tree (Auto)",
+    "supportFilament": "Support Filament",
+    "supportFilamentPlaceholder": "Support filament",
+    "supportSameAsObject": "Same as Object",
+    "slicingButton": "Slicing in Bambu Studio...",
+    "sliceButton": "Slice & Preview"
+  },
+  "brimOptions": {
+    "auto": "Auto",
+    "no_brim": "None",
+    "outer_only": "Outer",
+    "inner_only": "Inner",
+    "outer_and_inner": "Both"
+  },
+  "bedTypes": {
+    "texturedPei": "Textured PEI Plate",
+    "highTemp": "High Temp / Smooth PEI",
+    "engineering": "Engineering Plate",
+    "supertack": "Cool Plate SuperTack",
+    "cool": "Cool Plate"
+  },
+  "preview": {
+    "heading": "4. 3D Slice Preview",
+    "download3mf": "Download .gcode.3mf",
+    "estTime": "Est. Time",
+    "layers": "Layers",
+    "filament": "Filament",
+    "sendHeading": "Send Sliced Print to Printer",
+    "targetStorageAria": "Target printer storage",
+    "startImmediately": "Start Print Immediately",
+    "sending": "Sending to Printer...",
+    "uploadAndPrintNow": "Upload & Print Now",
+    "uploadToStorage": "Upload to Printer Storage"
+  },
+  "plate3d": {
+    "buildPlateBadge": "{x} × {y} mm Build Plate",
+    "instanceOne": "1 Instance",
+    "instanceMany": "{count} Instances",
+    "stepPreviewHint": "STEP preview available after slicing",
+    "arrange": "Arrange",
+    "center": "Center",
+    "emptyHint": "Add a 3D model to preview it on the 256 × 256 mm build plate",
+    "arranging": "Arranging models...",
+    "outOfBounds": "One or more arranged objects extend outside the {x} × {y} mm build volume.",
+    "rotationSummary": "Rotation: X {x}° · Y {y}° · Z {z}°",
+    "rotate90X": "90° X",
+    "rotate90Y": "90° Y",
+    "rotate90Z": "90° Z",
+    "fine": "Fine",
+    "fineRotationTitle": "Fine Rotation (°)",
+    "xAxis": "X Axis",
+    "yAxis": "Y Axis",
+    "zAxis": "Z Axis",
+    "webglInitFailed": "WebGL initialization failed"
+  },
+  "errors": {
+    "unsupportedFile": "Unsupported file \"{name}\". Select .stl, .3mf, .obj, or .step/.stp.",
+    "emptyFile": "File \"{name}\" is empty.",
+    "missingFilamentProfile": "Select a Bambu Studio filament profile for every slot before slicing.",
+    "sliceRequestFailed": "Slice request failed ({status})",
+    "pollSliceFailed": "Failed to poll slice job ({status})",
+    "slicingFailed": "Slicing failed",
+    "loadGcodeFailed": "Failed to load sliced G-code for 3D preview",
+    "uploadFailed": "Upload failed ({status})",
+    "sendFailed": "Failed to send sliced file to printer"
+  },
+  "success": {
+    "uploadedAndStarted": "Uploaded & started print: {name}",
+    "uploadedTo": "Uploaded to {storage}: {name}"
+  }
+}
