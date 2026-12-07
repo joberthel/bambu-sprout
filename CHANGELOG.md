@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/joberthel/bambu-sprout/compare/v1.1.0...v1.2.0) (2026-12-07)
+
+
+### Features
+
+* **api,web:** add configurable PWA web push notifications ([#7](https://github.com/joberthel/bambu-sprout/issues/7)) ([55b5429](https://github.com/joberthel/bambu-sprout/commit/55b54291246bbd4109cb4735f46e4baaee4c2424))
+
 ## [1.1.0](https://github.com/joberthel/bambu-sprout/compare/v1.0.1...v1.1.0) (2026-12-07)
 
 
