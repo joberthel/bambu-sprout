@@ -109,20 +109,20 @@ export interface SlotAssignment {
   colorHex: string
 }
 
-export const BRIM_OPTIONS: ReadonlyArray<{ value: BrimType, label: string }> = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'no_brim', label: 'None' },
-  { value: 'outer_only', label: 'Outer' },
-  { value: 'inner_only', label: 'Inner' },
-  { value: 'outer_and_inner', label: 'Both' },
+export const BRIM_OPTIONS: ReadonlyArray<{ value: BrimType, label: string, labelKey: string }> = [
+  { value: 'auto', label: 'Auto', labelKey: 'slicer.brimOptions.auto' },
+  { value: 'no_brim', label: 'None', labelKey: 'slicer.brimOptions.no_brim' },
+  { value: 'outer_only', label: 'Outer', labelKey: 'slicer.brimOptions.outer_only' },
+  { value: 'inner_only', label: 'Inner', labelKey: 'slicer.brimOptions.inner_only' },
+  { value: 'outer_and_inner', label: 'Both', labelKey: 'slicer.brimOptions.outer_and_inner' },
 ]
 
-export const BED_TYPE_OPTIONS: ReadonlyArray<{ value: BedType, label: string }> = [
-  { value: 'Textured PEI Plate', label: 'Textured PEI Plate' },
-  { value: 'High Temp Plate', label: 'High Temp / Smooth PEI' },
-  { value: 'Engineering Plate', label: 'Engineering Plate' },
-  { value: 'Supertack Plate', label: 'Cool Plate SuperTack' },
-  { value: 'Cool Plate', label: 'Cool Plate' },
+export const BED_TYPE_OPTIONS: ReadonlyArray<{ value: BedType, label: string, labelKey: string }> = [
+  { value: 'Textured PEI Plate', label: 'Textured PEI Plate', labelKey: 'slicer.bedTypes.texturedPei' },
+  { value: 'High Temp Plate', label: 'High Temp / Smooth PEI', labelKey: 'slicer.bedTypes.highTemp' },
+  { value: 'Engineering Plate', label: 'Engineering Plate', labelKey: 'slicer.bedTypes.engineering' },
+  { value: 'Supertack Plate', label: 'Cool Plate SuperTack', labelKey: 'slicer.bedTypes.supertack' },
+  { value: 'Cool Plate', label: 'Cool Plate', labelKey: 'slicer.bedTypes.cool' },
 ]
 
 export const LAYER_HEIGHT_PRESETS = [0.08, 0.12, 0.16, 0.2, 0.24, 0.28] as const

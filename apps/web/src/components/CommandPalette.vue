@@ -13,6 +13,7 @@ import {
   Snowflake,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   CommandDialog,
   CommandEmpty,
@@ -47,6 +48,7 @@ const emit = defineEmits<{
 }>()
 
 const open = defineModel<boolean>('open', { default: false })
+const { t } = useI18n()
 
 const controlsDisabled = computed(() =>
   !props.printerConnected || props.readOnly,
@@ -104,58 +106,58 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
 <template>
   <CommandDialog
     v-model:open="open"
-    title="Command Palette"
-    description="Quickly switch tabs or trigger printer actions."
+    :title="t('app.commandPalette.title')"
+    :description="t('app.commandPalette.description')"
   >
-    <CommandInput placeholder="Type a command or search..." />
+    <CommandInput :placeholder="t('app.commandPalette.placeholder')" />
     <CommandList>
-      <CommandEmpty>No matching commands found.</CommandEmpty>
+      <CommandEmpty>{{ t('app.commandPalette.empty') }}</CommandEmpty>
 
-      <CommandGroup heading="Navigation">
+      <CommandGroup :heading="t('app.commandPalette.groups.navigation')">
         <CommandItem
           value="tab-live"
           @select="navigateTo('live')"
         >
           <Activity class="size-4" />
-          <span>Live</span>
-          <CommandShortcut>Tab 1</CommandShortcut>
+          <span>{{ t('app.nav.live') }}</span>
+          <CommandShortcut>{{ t('app.commandPalette.shortcuts.tab1') }}</CommandShortcut>
         </CommandItem>
         <CommandItem
           value="tab-slice"
           @select="navigateTo('slice')"
         >
           <Scissors class="size-4" />
-          <span>Slice &amp; Print</span>
-          <CommandShortcut>Tab 2</CommandShortcut>
+          <span>{{ t('app.nav.slice') }}</span>
+          <CommandShortcut>{{ t('app.commandPalette.shortcuts.tab2') }}</CommandShortcut>
         </CommandItem>
         <CommandItem
           value="tab-files"
           @select="navigateTo('files')"
         >
           <FolderOpen class="size-4" />
-          <span>Dateien &amp; Media</span>
-          <CommandShortcut>Tab 3</CommandShortcut>
+          <span>{{ t('app.nav.files') }}</span>
+          <CommandShortcut>{{ t('app.commandPalette.shortcuts.tab3') }}</CommandShortcut>
         </CommandItem>
         <CommandItem
           value="tab-control"
           @select="navigateTo('control')"
         >
           <SlidersHorizontal class="size-4" />
-          <span>Steuerung &amp; AMS</span>
-          <CommandShortcut>Tab 4</CommandShortcut>
+          <span>{{ t('app.nav.control') }}</span>
+          <CommandShortcut>{{ t('app.commandPalette.shortcuts.tab4') }}</CommandShortcut>
         </CommandItem>
       </CommandGroup>
 
       <CommandSeparator />
 
-      <CommandGroup heading="Printer Actions">
+      <CommandGroup :heading="t('app.commandPalette.groups.printerActions')">
         <CommandItem
           value="toggle-light"
           :disabled="controlsDisabled"
           @select="runAction(() => setChamberLight(telemetry.chamberLightOn ? 'off' : 'on'))"
         >
           <Lightbulb class="size-4" />
-          <span>{{ telemetry.chamberLightOn ? 'Licht ausschalten' : 'Licht einschalten' }}</span>
+          <span>{{ telemetry.chamberLightOn ? t('app.commandPalette.actions.lightOff') : t('app.commandPalette.actions.lightOn') }}</span>
         </CommandItem>
 
         <CommandItem
@@ -165,7 +167,7 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
           @select="runAction(() => pausePrint())"
         >
           <Pause class="size-4" />
-          <span>Druck pausieren</span>
+          <span>{{ t('app.commandPalette.actions.pausePrint') }}</span>
         </CommandItem>
 
         <CommandItem
@@ -175,7 +177,7 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
           @select="runAction(() => resumePrint())"
         >
           <Play class="size-4" />
-          <span>Druck fortsetzen</span>
+          <span>{{ t('app.commandPalette.actions.resumePrint') }}</span>
         </CommandItem>
 
         <CommandItem
@@ -184,20 +186,20 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
           @select="runAction(() => homePrinterAxes())"
         >
           <Home class="size-4" />
-          <span>Home All Axes</span>
+          <span>{{ t('app.commandPalette.actions.homeAllAxes') }}</span>
         </CommandItem>
       </CommandGroup>
 
       <CommandSeparator />
 
-      <CommandGroup heading="Temperature Presets">
+      <CommandGroup :heading="t('app.commandPalette.groups.temperaturePresets')">
         <CommandItem
           value="preheat-pla"
           :disabled="controlsDisabled"
           @select="runAction(() => applyTemperaturePreset(plaPreset))"
         >
           <Flame class="size-4 text-orange-400" />
-          <span>Vorheizen PLA</span>
+          <span>{{ t('app.commandPalette.actions.preheatPla') }}</span>
           <CommandShortcut>220°C / 60°C</CommandShortcut>
         </CommandItem>
         <CommandItem
@@ -206,7 +208,7 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
           @select="runAction(() => applyTemperaturePreset(petgPreset))"
         >
           <Flame class="size-4 text-orange-400" />
-          <span>Vorheizen PETG</span>
+          <span>{{ t('app.commandPalette.actions.preheatPetg') }}</span>
           <CommandShortcut>250°C / 75°C</CommandShortcut>
         </CommandItem>
         <CommandItem
@@ -215,7 +217,7 @@ async function runAction(fn: () => Promise<unknown>): Promise<void> {
           @select="runAction(() => applyTemperaturePreset(cooldownPreset))"
         >
           <Snowflake class="size-4 text-sky-400" />
-          <span>Cooldown</span>
+          <span>{{ t('app.commandPalette.actions.cooldown') }}</span>
           <CommandShortcut>0°C / 0°C</CommandShortcut>
         </CommandItem>
       </CommandGroup>

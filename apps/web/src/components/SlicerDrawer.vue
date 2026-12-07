@@ -28,6 +28,7 @@ import {
   Zap,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BuildPlatePreview3d from '@/components/slicer/BuildPlatePreview3d.vue'
 import SlicerFilamentSection from '@/components/slicer/SlicerFilamentSection.vue'
 import SlicerPreviewSection from '@/components/slicer/SlicerPreviewSection.vue'
@@ -81,6 +82,7 @@ const emit = defineEmits<{
 
 const VALID_MODEL_EXT = /\.(?:stl|3mf|obj|step|stp)$/i
 
+const { t } = useI18n()
 const baseId = useId()
 const fileInputId = `${baseId}-model-file`
 
@@ -263,9 +265,9 @@ function formatProfileMetaSummary(profileId: string): string | null {
     return null
   const parts: string[] = [fil.vendor]
   if (fil.nozzleTempMin !== null && fil.nozzleTempMax !== null)
-    parts.push(`Nozzle ${fil.nozzleTempMin}–${fil.nozzleTempMax}°C`)
+    parts.push(t('slicer.filament.metaNozzle', { min: fil.nozzleTempMin, max: fil.nozzleTempMax }))
   if (fil.bedTemp !== null && fil.bedTemp > 0)
-    parts.push(`Bed ${fil.bedTemp}°C`)
+    parts.push(t('slicer.filament.metaBed', { temp: fil.bedTemp }))
   return parts.join(' · ')
 }
 
@@ -298,7 +300,7 @@ const previewLegend = computed<PreviewToolLegendItem[]>(() =>
       slotIndex: slot.slotIndex,
       label: amsItem
         ? `${amsItem.slotCode} (${profileName})`
-        : `Slot ${slot.slotIndex + 1} (${profileName})`,
+        : `${t('slicer.filament.defaultSlotLabel', { num: slot.slotIndex + 1 })} (${profileName})`,
       colorHex: slot.colorHex,
     }
   }),
@@ -329,12 +331,12 @@ const totalPlateInstances = computed(() =>
 
 const slicerBadgeText = computed(() => {
   if (!profiles.value.available)
-    return 'Unavailable'
+    return t('slicer.badge.unavailable')
   if (profiles.value.source === 'mock')
-    return 'Mock Slicer'
+    return t('slicer.badge.mock')
   if (profiles.value.source === 'bambu-studio')
-    return 'Bambu Studio'
-  return 'Slicer Ready'
+    return t('slicer.badge.bambuStudio')
+  return t('slicer.badge.ready')
 })
 
 function resolveDefaultStorage(): StorageSource {
@@ -395,7 +397,10 @@ function syncSlotsFromInspection(result: ModelInspectionResult | null): void {
   const inspected = result?.filamentSlots.length
     ? result.filamentSlots
     : [
-        { slotIndex: 0, label: 'Slot 1' },
+        {
+          slotIndex: 0,
+          label: t('slicer.filament.defaultSlotLabel', { num: 1 }),
+        },
       ]
 
   slotAssignments.value = inspected.map(slot =>
@@ -483,11 +488,11 @@ async function handleFilesPicked(fileList: FileList | File[] | null | undefined)
   const validFiles: File[] = []
   for (const file of Array.from(fileList)) {
     if (!VALID_MODEL_EXT.test(file.name)) {
-      sliceError.value = `Unsupported file "${file.name}". Select .stl, .3mf, .obj, or .step/.stp.`
+      sliceError.value = t('slicer.errors.unsupportedFile', { name: file.name })
       continue
     }
     if (file.size <= 0) {
-      sliceError.value = `File "${file.name}" is empty.`
+      sliceError.value = t('slicer.errors.emptyFile', { name: file.name })
       continue
     }
     validFiles.push(file)
@@ -696,7 +701,7 @@ async function runSlice(): Promise<void> {
   if (plateObjects.value.length === 0 || slicing.value)
     return
   if (slotAssignments.value.length === 0 || slotAssignments.value.some(s => !s.profileId)) {
-    sliceError.value = 'Select a Bambu Studio filament profile for every slot before slicing.'
+    sliceError.value = t('slicer.errors.missingFilamentProfile')
     return
   }
 
@@ -780,35 +785,54 @@ async function runSlice(): Promise<void> {
 
     if (!res.ok) {
       const payload = await res.json().catch(() => null) as { error?: string } | null
-      throw new Error(payload?.error || `Slice request failed (${res.status})`)
+      throw new Error(payload?.error || t('slicer.errors.sliceRequestFailed', { status: res.status }))
     }
 
     let job = await res.json() as SliceJobView
     activeJob.value = job
 
+    let consecutivePollErrors = 0
     while (job.status === 'queued' || job.status === 'slicing') {
       await new Promise(resolve => setTimeout(resolve, 600))
       if (controller.signal.aborted)
         return
-      const pollRes = await fetch(`/api/slicer/jobs/${encodeURIComponent(job.id)}`, {
-        signal: controller.signal,
-        cache: 'no-store',
-      })
-      if (!pollRes.ok)
-        throw new Error(`Failed to poll slice job (${pollRes.status})`)
+      let pollRes: Response
+      try {
+        pollRes = await fetch(`/api/slicer/jobs/${encodeURIComponent(job.id)}`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        })
+      }
+      catch (pollErr) {
+        if (controller.signal.aborted)
+          return
+        if (consecutivePollErrors < 5) {
+          consecutivePollErrors += 1
+          continue
+        }
+        throw pollErr
+      }
+      if (!pollRes.ok) {
+        if (pollRes.status >= 500 && consecutivePollErrors < 5) {
+          consecutivePollErrors += 1
+          continue
+        }
+        throw new Error(t('slicer.errors.pollSliceFailed', { status: pollRes.status }))
+      }
+      consecutivePollErrors = 0
       job = await pollRes.json() as SliceJobView
       activeJob.value = job
     }
 
     if (job.status === 'failed')
-      throw new Error(job.error || 'Slicing failed')
+      throw new Error(job.error || t('slicer.errors.slicingFailed'))
 
     const gcodeRes = await fetch(`/api/slicer/jobs/${encodeURIComponent(job.id)}/gcode`, {
       signal: controller.signal,
       cache: 'no-store',
     })
     if (!gcodeRes.ok)
-      throw new Error('Failed to load sliced G-code for 3D preview')
+      throw new Error(t('slicer.errors.loadGcodeFailed'))
 
     slicedGcode.value = await gcodeRes.text()
     currentStep.value = 3
@@ -818,7 +842,7 @@ async function runSlice(): Promise<void> {
       return
     sliceError.value = err instanceof Error
       ? err.message
-      : 'Slicing failed'
+      : t('slicer.errors.slicingFailed')
   }
   finally {
     if (pollAbortController === controller) {
@@ -862,21 +886,24 @@ async function sendSlicedToPrinter(): Promise<void> {
 
     if (!res.ok) {
       const payload = await res.json().catch(() => null) as { error?: string } | null
-      throw new Error(payload?.error || `Upload failed (${res.status})`)
+      throw new Error(payload?.error || t('slicer.errors.uploadFailed', { status: res.status }))
     }
 
     const payload = await res.json() as { file: PrinterFile, startedPrint: boolean }
     printerFeedbackSuccess.value = payload.startedPrint
-      ? `Uploaded & started print: ${payload.file.name}`
-      : `Uploaded to ${targetStorage.value === 'internal'
-        ? 'Internal Storage'
-        : 'USB Stick'}: ${payload.file.name}`
+      ? t('slicer.success.uploadedAndStarted', { name: payload.file.name })
+      : t('slicer.success.uploadedTo', {
+          storage: targetStorage.value === 'internal'
+            ? t('common.storage.internalStorage')
+            : t('common.storage.usbStick'),
+          name: payload.file.name,
+        })
     emit('uploaded', payload)
   }
   catch (err) {
     printerFeedbackError.value = err instanceof Error
       ? err.message
-      : 'Failed to send sliced file to printer'
+      : t('slicer.errors.sendFailed')
   }
   finally {
     sendingToPrinter.value = false
@@ -919,7 +946,7 @@ onBeforeUnmount(() => {
         <div>
           <CardTitle class="flex items-center gap-2 text-base">
             <Scissors class="h-4 w-4 text-primary" />
-            <span>Bambu Studio Slicer</span>
+            <span>{{ t('slicer.title') }}</span>
             <Badge
               v-if="profiles.available"
               variant="outline"
@@ -930,22 +957,22 @@ onBeforeUnmount(() => {
           </CardTitle>
         </div>
 
-        <!-- Schnell-Modus vs. Experten-Modus -->
+        <!-- Quick Mode vs. Expert Mode -->
         <ToggleGroup
           type="single"
           variant="outline"
           size="sm"
           :model-value="slicerMode"
-          aria-label="Slicer mode"
+          :aria-label="t('slicer.mode.ariaLabel')"
           @update:model-value="(val) => { if (val === 'quick' || val === 'expert') slicerMode = val }"
         >
           <ToggleGroupItem value="quick" class="gap-1.5 text-xs">
             <Zap class="h-3.5 w-3.5" />
-            <span>Schnell-Modus</span>
+            <span>{{ t('slicer.mode.quick') }}</span>
           </ToggleGroupItem>
           <ToggleGroupItem value="expert" class="gap-1.5 text-xs">
             <Sliders class="h-3.5 w-3.5" />
-            <span>Experten-Modus</span>
+            <span>{{ t('slicer.mode.expert') }}</span>
           </ToggleGroupItem>
         </ToggleGroup>
       </div>
@@ -964,10 +991,10 @@ onBeforeUnmount(() => {
             <StepperIndicator>1</StepperIndicator>
             <div class="space-y-0.5">
               <StepperTitle class="text-xs font-semibold">
-                Build Plate
+                {{ t('slicer.steps.plate.title') }}
               </StepperTitle>
               <StepperDescription class="hidden text-[11px] sm:block">
-                Modelle &amp; 3D-Ausrichtung
+                {{ t('slicer.steps.plate.description') }}
               </StepperDescription>
             </div>
           </StepperTrigger>
@@ -983,10 +1010,10 @@ onBeforeUnmount(() => {
             <StepperIndicator>2</StepperIndicator>
             <div class="space-y-0.5">
               <StepperTitle class="text-xs font-semibold">
-                Material &amp; Settings
+                {{ t('slicer.steps.settings.title') }}
               </StepperTitle>
               <StepperDescription class="hidden text-[11px] sm:block">
-                AMS-Spulen &amp; Profile
+                {{ t('slicer.steps.settings.description') }}
               </StepperDescription>
             </div>
           </StepperTrigger>
@@ -1002,10 +1029,10 @@ onBeforeUnmount(() => {
             <StepperIndicator>3</StepperIndicator>
             <div class="space-y-0.5">
               <StepperTitle class="text-xs font-semibold">
-                3D-Preview &amp; Druck
+                {{ t('slicer.steps.preview.title') }}
               </StepperTitle>
               <StepperDescription class="hidden text-[11px] sm:block">
-                Layer prüfen &amp; starten
+                {{ t('slicer.steps.preview.description') }}
               </StepperDescription>
             </div>
           </StepperTrigger>
@@ -1021,10 +1048,10 @@ onBeforeUnmount(() => {
       >
         <AlertCircle class="h-4 w-4 text-amber-500 dark:text-amber-400" />
         <AlertTitle class="text-xs font-medium">
-          Slicer container is not reachable
+          {{ t('slicer.unavailable.title') }}
         </AlertTitle>
         <AlertDescription class="text-[11px] text-amber-700/90 dark:text-amber-200/80">
-          Configure <code class="font-mono">SLICER_URL</code> (or run the <code class="font-mono">bambu-slicer</code> Docker service, or use <code class="font-mono">BAMBU_MOCK=true</code>).
+          {{ t('slicer.unavailable.descriptionPrefix') }} <code class="font-mono">SLICER_URL</code> {{ t('slicer.unavailable.descriptionOrRun') }} <code class="font-mono">bambu-slicer</code> {{ t('slicer.unavailable.descriptionService') }} <code class="font-mono">BAMBU_MOCK=true</code>).
         </AlertDescription>
       </Alert>
 
@@ -1054,10 +1081,10 @@ onBeforeUnmount(() => {
             >
               <FileBox class="mx-auto h-6 w-6 text-muted-foreground" />
               <p class="mt-1.5 text-xs font-medium text-foreground">
-                3D-Modelle hier ablegen (.stl, .3mf, .obj, .step)
+                {{ t('slicer.step1.dropTitle') }}
               </p>
               <p class="mt-0.5 text-[11px] text-muted-foreground">
-                Mehrfachauswahl möglich — automatisches Build-Plate-Arrangement
+                {{ t('slicer.step1.dropSubtitle') }}
               </p>
               <Button
                 type="button"
@@ -1068,7 +1095,7 @@ onBeforeUnmount(() => {
                 @click="fileInputRef?.click()"
               >
                 <Plus class="h-3.5 w-3.5" />
-                <span>{{ plateObjects.length > 0 ? '+ Objekt hinzufügen' : 'Modelle auswählen' }}</span>
+                <span>{{ plateObjects.length > 0 ? t('slicer.step1.addObject') : t('slicer.step1.selectModels') }}</span>
               </Button>
             </div>
 
@@ -1076,7 +1103,7 @@ onBeforeUnmount(() => {
             <div v-if="plateObjects.length > 0" class="space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  Objekte ({{ plateObjects.length }} · {{ totalPlateInstances }} Instanzen)
+                  {{ t('slicer.step1.objectsHeading', { count: plateObjects.length, instances: totalPlateInstances }) }}
                 </h3>
                 <Button
                   type="button"
@@ -1086,7 +1113,7 @@ onBeforeUnmount(() => {
                   :disabled="slicing"
                   @click="clearAllModels"
                 >
-                  Alle entfernen
+                  {{ t('slicer.step1.clearAll') }}
                 </Button>
               </div>
 
@@ -1123,7 +1150,7 @@ onBeforeUnmount(() => {
                       variant="outline"
                       size="xs"
                       class="gap-1 px-2 text-[11px]"
-                      title="Duplizieren (+1)"
+                      :title="t('slicer.step1.duplicateTitle')"
                       :disabled="slicing"
                       @click="duplicatePlateObject(obj.id)"
                     >
@@ -1134,7 +1161,7 @@ onBeforeUnmount(() => {
                       type="button"
                       variant="ghost"
                       size="icon-xs"
-                      aria-label="Objekt entfernen"
+                      :aria-label="t('slicer.step1.removeObjectAria')"
                       class="text-muted-foreground hover:text-destructive"
                       :disabled="slicing"
                       @click="removePlateObject(obj.id)"
@@ -1173,13 +1200,13 @@ onBeforeUnmount(() => {
             :disabled="plateObjects.length === 0"
             @click="currentStep = 2"
           >
-            <span>Weiter zu Material &amp; Einstellungen</span>
+            <span>{{ t('slicer.step1.nextButton') }}</span>
             <ArrowRight class="h-4 w-4" />
           </Button>
         </div>
       </div>
 
-      <!-- STEP 2: Material & Einstellungen -->
+      <!-- STEP 2: Material & Settings -->
       <div v-show="currentStep === 2" class="space-y-4">
         <div class="flex items-center justify-between gap-2">
           <Button
@@ -1190,10 +1217,10 @@ onBeforeUnmount(() => {
             @click="currentStep = 1"
           >
             <ArrowLeft class="h-3.5 w-3.5" />
-            <span>Zurück zur Build Plate</span>
+            <span>{{ t('slicer.step2.backToPlate') }}</span>
           </Button>
           <span class="text-xs text-muted-foreground">
-            {{ totalPlateInstances }} {{ totalPlateInstances === 1 ? 'Objekt' : 'Objekte' }} auf dem Druckbett
+            {{ totalPlateInstances === 1 ? t('slicer.step2.objectsOnPlateOne') : t('slicer.step2.objectsOnPlateMany', { count: totalPlateInstances }) }}
           </span>
         </div>
 
@@ -1238,7 +1265,7 @@ onBeforeUnmount(() => {
         />
       </div>
 
-      <!-- STEP 3: 3D-Layer-Preview & Druckstart -->
+      <!-- STEP 3: 3D Layer Preview & Start Print -->
       <div v-show="currentStep === 3" class="space-y-4">
         <div class="flex items-center justify-between gap-2">
           <Button
@@ -1249,7 +1276,7 @@ onBeforeUnmount(() => {
             @click="currentStep = 2"
           >
             <ArrowLeft class="h-3.5 w-3.5" />
-            <span>Zurück zu Einstellungen</span>
+            <span>{{ t('slicer.step3.backToSettings') }}</span>
           </Button>
           <Button
             type="button"
@@ -1259,7 +1286,7 @@ onBeforeUnmount(() => {
             @click="currentStep = 1"
           >
             <Layers class="h-3.5 w-3.5" />
-            <span>Build Plate bearbeiten</span>
+            <span>{{ t('slicer.step3.editPlate') }}</span>
           </Button>
         </div>
 

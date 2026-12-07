@@ -1,0 +1,59 @@
+{
+  "title": "Push Notifications",
+  "configureAriaLabel": "Configure push notifications",
+  "status": {
+    "unsupported": "Unsupported",
+    "blocked": "Blocked",
+    "active": "Active",
+    "off": "Off"
+  },
+  "unsupportedMessage": "Web Push is not supported in this browser. On iOS, the app must first be added to the Home Screen.",
+  "enable": {
+    "title": "Enable push",
+    "description": "Receive notifications even in the background",
+    "ariaLabel": "Enable push notifications"
+  },
+  "blockedMessage": "Notifications have been blocked in your browser. Please allow them in your site settings.",
+  "swUnavailableMessage": "Service Worker is not active. Push notifications work in the production build or installed PWA.",
+  "events": {
+    "heading": "Events",
+    "printFinished": {
+      "title": "Print finished",
+      "description": "When a print job completes",
+      "ariaLabel": "Notify when print finishes"
+    },
+    "problems": {
+      "title": "Problems & errors",
+      "description": "On print failures or HMS alerts",
+      "ariaLabel": "Notify on problems and errors"
+    },
+    "minSeverity": {
+      "label": "Minimum severity (HMS)",
+      "ariaLabel": "Minimum severity",
+      "warning": "Warning",
+      "error": "Error",
+      "fatal": "Fatal"
+    }
+  },
+  "test": {
+    "sending": "Sending test...",
+    "send": "Send test notification"
+  },
+  "messages": {
+    "swNotActive": "Service Worker is not active (only available in production build / PWA).",
+    "blocked": "Notifications were blocked in the browser.",
+    "permissionDenied": "Notification permission was not granted.",
+    "loadConfigFailed": "Failed to load push configuration",
+    "missingVapidKey": "Server did not return a VAPID public key",
+    "saveSubscriptionFailed": "Failed to save push subscription",
+    "enabled": "Push notifications enabled",
+    "enableFailed": "Failed to enable push notifications",
+    "disabled": "Push notifications disabled",
+    "disableFailed": "Failed to disable push notifications",
+    "savePrefsFailed": "Failed to save notification preferences",
+    "syncPrefsFailed": "Failed to sync preferences with server",
+    "noActiveSubscription": "No active push subscription found",
+    "testFailed": "Failed to send test notification",
+    "testSent": "Test notification sent"
+  }
+}

@@ -1,7 +1,7 @@
 globalThis.addEventListener('push', (event) => {
   let payload = {
     title: 'Bambu Sprout',
-    body: 'Neue Drucker-Meldung',
+    body: 'New printer notification',
     tag: 'bambu-sprout-notification',
     url: '/',
   }

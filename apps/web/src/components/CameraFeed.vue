@@ -2,6 +2,7 @@
 import type { MseStreamHandle } from '@/lib/mseStream'
 import { Lightbulb, Maximize2, Minimize2, RefreshCw, VideoOff } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -27,6 +28,8 @@ const props = withDefaults(defineProps<{
 }>(), {
   readOnly: false,
 })
+
+const { t } = useI18n()
 
 const STALL_RECOVERY_MS = 6_000
 const LOAD_WATCHDOG_MS = 12_000
@@ -73,22 +76,22 @@ const fullscreenDisabled = computed(() =>
 
 const lightAriaLabel = computed(() => {
   if (props.readOnly)
-    return 'Chamber light (read-only)'
+    return t('controls.camera.lightReadOnly')
   if (!props.printerConnected)
-    return 'Chamber light (printer offline)'
-  return 'Chamber light'
+    return t('controls.camera.lightOffline')
+  return t('controls.camera.light')
 })
 
 const statusBadgeLabel = computed(() => {
   switch (playbackState.value) {
     case 'live':
-      return 'LIVE'
+      return t('controls.camera.live')
     case 'reconnecting':
-      return 'Reconnecting...'
+      return t('common.status.reconnectingEllipsis')
     case 'error':
-      return 'Offline'
+      return t('common.status.offline')
     default:
-      return 'Connecting...'
+      return t('common.status.connectingEllipsis')
   }
 })
 
@@ -438,10 +441,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="space-y-1">
           <p class="text-sm font-medium text-zinc-200">
-            Camera stream unavailable
+            {{ t('controls.camera.unavailableTitle') }}
           </p>
           <p class="max-w-xs text-xs leading-relaxed text-zinc-400">
-            Make sure go2rtc is running and LAN Only Liveview is enabled on the printer.
+            {{ t('controls.camera.unavailableHint') }}
           </p>
         </div>
         <Button
@@ -452,7 +455,7 @@ onBeforeUnmount(() => {
           @click="handleManualReload"
         >
           <RefreshCw class="h-3.5 w-3.5" />
-          <span>Retry stream</span>
+          <span>{{ t('controls.camera.retryStream') }}</span>
         </Button>
       </div>
 
@@ -500,7 +503,7 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="outline"
                 size="icon"
-                aria-label="Reload camera stream"
+                :aria-label="t('controls.camera.reloadStream')"
                 class="size-9 rounded-full border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm hover:bg-zinc-900/90 hover:text-zinc-100 dark:border-white/15 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/90"
                 @click="handleManualReload"
               >
@@ -510,7 +513,7 @@ onBeforeUnmount(() => {
                 />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>Reload camera stream</TooltipContent>
+            <TooltipContent>{{ t('controls.camera.reloadStream') }}</TooltipContent>
           </Tooltip>
 
           <Tooltip>
@@ -520,7 +523,7 @@ onBeforeUnmount(() => {
                 variant="outline"
                 size="icon"
                 :disabled="fullscreenDisabled"
-                :aria-label="isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'"
+                :aria-label="isFullscreen ? t('controls.camera.exitFullscreen') : t('controls.camera.enterFullscreen')"
                 class="size-9 rounded-full border-white/15 bg-zinc-950/70 text-zinc-200 backdrop-blur-sm hover:bg-zinc-900/90 hover:text-zinc-100 dark:border-white/15 dark:bg-zinc-950/70 dark:hover:bg-zinc-900/90"
                 @click="toggleFullscreen"
               >
@@ -534,7 +537,7 @@ onBeforeUnmount(() => {
                 />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{{ isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen' }}</TooltipContent>
+            <TooltipContent>{{ isFullscreen ? t('controls.camera.exitFullscreen') : t('controls.camera.enterFullscreen') }}</TooltipContent>
           </Tooltip>
         </div>
       </TooltipProvider>

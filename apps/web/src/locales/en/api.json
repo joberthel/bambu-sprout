@@ -1,0 +1,54 @@
+{
+  "commandFailed": "Command failed ({status})",
+  "requestCancelled": "Request cancelled",
+  "serverUnreachable": "Unable to reach printer server",
+  "targets": {
+    "nozzle": "Nozzle",
+    "bed": "Heatbed"
+  },
+  "validation": {
+    "temperatureRange": "{target} temperature must be a whole number between 0 and {max}°C"
+  },
+  "speed": {
+    "silent": "Silent",
+    "standard": "Standard",
+    "sport": "Sport",
+    "ludicrous": "Ludicrous",
+    "levelFallback": "Level {level}"
+  },
+  "presets": {
+    "pla": "PLA",
+    "petg": "PETG",
+    "abs": "ABS",
+    "cooldown": "Cooldown"
+  },
+  "fans": {
+    "part": {
+      "label": "Cooling Fan",
+      "short": "Cooling"
+    },
+    "aux": {
+      "label": "Auxiliary Fan",
+      "short": "Aux"
+    },
+    "chamber": {
+      "label": "Chamber Fan",
+      "short": "Chamber"
+    }
+  },
+  "toasts": {
+    "printPaused": "Print paused",
+    "printResumed": "Print resumed",
+    "printStopped": "Print stopped",
+    "speedSet": "Print speed set to {label}",
+    "tempOff": "{target} target turned off (0°C)",
+    "tempSet": "{target} target set to {celsius}°C",
+    "cooldownStarted": "Cooldown started (Nozzle 0°C, Bed 0°C)",
+    "preheatSet": "{label} preheat set ({nozzle}°C / {bed}°C)",
+    "fanSet": "{label} set to {percent}%",
+    "jogged": "Moved {axis} {distance} mm",
+    "homing": "Homing all axes",
+    "lightOn": "Chamber light turned on",
+    "lightOff": "Chamber light turned off"
+  }
+}

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   Accordion,
   AccordionContent,
@@ -53,6 +54,7 @@ const emit = defineEmits<{
   'update:useAms': [value: boolean]
 }>()
 
+const { t } = useI18n()
 const baseId = useId()
 const plateInputId = `${baseId}-plate`
 const plateErrorId = `${baseId}-plate-error`
@@ -84,33 +86,33 @@ const numericPlateModel = computed<number | undefined>({
 const activeSummary = computed(() => {
   const parts: string[] = []
   if (props.isThreeMf && numericPlateModel.value !== undefined)
-    parts.push(`Plate ${numericPlateModel.value}`)
+    parts.push(t('dashboard.printOptions.plateSummary', { plate: numericPlateModel.value }))
   if (props.bedLeveling)
-    parts.push('Auto Leveling')
+    parts.push(t('dashboard.printOptions.autoLevelingShort'))
   if (props.flowCalibration)
-    parts.push('Flow Cal.')
+    parts.push(t('dashboard.printOptions.flowCalShort'))
   if (props.showTimelapse && props.recordTimelapse)
-    parts.push('Timelapse')
+    parts.push(t('dashboard.printOptions.timelapseShort'))
   if (props.useAms)
-    parts.push('AMS')
+    parts.push(t('dashboard.printOptions.amsShort'))
   return parts.length > 0
     ? parts.join(' · ')
-    : 'None'
+    : t('common.status.none')
 })
 
 const toggleOptions = computed<ToggleOption[]>(() => {
   const options: ToggleOption[] = [
     {
       id: `${baseId}-bed-leveling`,
-      label: 'Auto Bed Leveling',
-      description: 'Probe bed mesh before starting',
+      label: t('dashboard.printOptions.bedLeveling.label'),
+      description: t('dashboard.printOptions.bedLeveling.description'),
       modelValue: props.bedLeveling,
       onUpdate: value => emit('update:bedLeveling', value),
     },
     {
       id: `${baseId}-flow-calibration`,
-      label: 'Flow Dynamics Calibration',
-      description: 'Run extrusion flow calibration',
+      label: t('dashboard.printOptions.flowCalibration.label'),
+      description: t('dashboard.printOptions.flowCalibration.description'),
       modelValue: props.flowCalibration,
       onUpdate: value => emit('update:flowCalibration', value),
     },
@@ -119,8 +121,8 @@ const toggleOptions = computed<ToggleOption[]>(() => {
   if (props.showTimelapse) {
     options.push({
       id: `${baseId}-record-timelapse`,
-      label: 'Record Timelapse',
-      description: 'Capture timelapse video to printer storage',
+      label: t('dashboard.printOptions.recordTimelapse.label'),
+      description: t('dashboard.printOptions.recordTimelapse.description'),
       modelValue: props.recordTimelapse,
       onUpdate: value => emit('update:recordTimelapse', value),
     })
@@ -128,10 +130,10 @@ const toggleOptions = computed<ToggleOption[]>(() => {
 
   options.push({
     id: `${baseId}-use-ams`,
-    label: 'Use AMS',
+    label: t('dashboard.printOptions.useAms.label'),
     description: props.hasAms
-      ? 'Feed filament from connected AMS unit'
-      : 'No AMS detected — will use external spool if off',
+      ? t('dashboard.printOptions.useAms.descriptionWithAms')
+      : t('dashboard.printOptions.useAms.descriptionWithoutAms'),
     modelValue: props.useAms,
     onUpdate: value => emit('update:useAms', value),
   })
@@ -149,12 +151,12 @@ const toggleOptions = computed<ToggleOption[]>(() => {
     <AccordionItem value="print-options">
       <AccordionTrigger class="items-center gap-2 py-2.5 text-xs font-medium text-foreground hover:no-underline">
         <div class="flex min-w-0 flex-1 items-center justify-between gap-2">
-          <span class="shrink-0">Print Options</span>
+          <span class="shrink-0">{{ t('dashboard.printOptions.title') }}</span>
           <span
             class="truncate text-[11px] font-normal"
             :class="plateError ? 'text-destructive' : 'text-muted-foreground'"
           >
-            {{ plateError ? 'Invalid plate' : activeSummary }}
+            {{ plateError ? t('dashboard.printOptions.invalidPlate') : activeSummary }}
           </span>
         </div>
       </AccordionTrigger>
@@ -167,10 +169,10 @@ const toggleOptions = computed<ToggleOption[]>(() => {
           <div class="flex items-center justify-between gap-3">
             <div>
               <Label :for="plateInputId" class="text-xs font-medium text-foreground">
-                Build Plate
+                {{ t('dashboard.printOptions.buildPlate.label') }}
               </Label>
               <p class="text-[11px] text-muted-foreground">
-                Plate index inside the .3mf project (1–32)
+                {{ t('dashboard.printOptions.buildPlate.description') }}
               </p>
             </div>
             <NumberField

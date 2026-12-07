@@ -1,0 +1,59 @@
+{
+  "actions": {
+    "cancel": "Cancel",
+    "close": "Close",
+    "retry": "Retry",
+    "refresh": "Refresh",
+    "loading": "Loading...",
+    "apply": "Apply",
+    "set": "Set",
+    "details": "Details",
+    "hide": "Hide",
+    "preview": "Preview",
+    "download": "Download",
+    "reset": "Reset",
+    "play": "Play",
+    "pause": "Pause",
+    "resume": "Resume",
+    "stop": "Stop"
+  },
+  "storage": {
+    "internal": "Internal",
+    "internalStorage": "Internal Storage",
+    "usb": "USB",
+    "usbStick": "USB Stick",
+    "available": "Available",
+    "unavailable": "Unavailable",
+    "notInserted": "Not inserted",
+    "freeSummary": "{free} free / {total}",
+    "freeShort": "{free} free"
+  },
+  "status": {
+    "connected": "Connected",
+    "reconnecting": "Reconnecting",
+    "reconnectingEllipsis": "Reconnecting...",
+    "connectingEllipsis": "Connecting...",
+    "offline": "Offline",
+    "unknown": "Unknown",
+    "active": "Active",
+    "empty": "Empty",
+    "off": "Off",
+    "none": "None"
+  },
+  "locks": {
+    "readOnly": "Disabled in read-only mode",
+    "printerOffline": "Printer is offline",
+    "printerOfflineShort": "Printer offline",
+    "waitingForState": "Waiting for printer state",
+    "finishActivePrintFirst": "Finish or stop the active print first",
+    "whilePrinting": "Locked while printing"
+  },
+  "validation": {
+    "plateNumber": "Enter a whole build plate number between 1 and 32."
+  },
+  "units": {
+    "mm": "mm",
+    "grams": "g",
+    "celsius": "°C"
+  }
+}

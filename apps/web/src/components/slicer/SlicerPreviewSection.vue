@@ -12,6 +12,7 @@ import {
   Usb,
 } from '@lucide/vue'
 import { useId } from 'vue'
+import { useI18n } from 'vue-i18n'
 import GcodePreview3d from '@/components/GcodePreview3d.vue'
 import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -50,6 +51,7 @@ const emit = defineEmits<{
   'sendToPrinter': []
 }>()
 
+const { t } = useI18n()
 const baseId = useId()
 </script>
 
@@ -57,7 +59,7 @@ const baseId = useId()
   <section class="space-y-3">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-        4. 3D Slice Preview
+        {{ t('slicer.preview.heading') }}
       </h3>
       <a
         :href="`/api/slicer/jobs/${encodeURIComponent(activeJob.id)}/file`"
@@ -65,7 +67,7 @@ const baseId = useId()
         :class="buttonVariants({ variant: 'outline', size: 'sm' })"
       >
         <Download class="h-3.5 w-3.5" />
-        <span>Download .gcode.3mf</span>
+        <span>{{ t('slicer.preview.download3mf') }}</span>
       </a>
     </div>
 
@@ -73,7 +75,7 @@ const baseId = useId()
     <div class="grid grid-cols-3 gap-2 text-center">
       <div class="rounded-lg border border-border bg-card/60 p-2">
         <p class="text-[11px] text-muted-foreground">
-          Est. Time
+          {{ t('slicer.preview.estTime') }}
         </p>
         <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
           {{ formattedSliceTime }}
@@ -81,7 +83,7 @@ const baseId = useId()
       </div>
       <div class="rounded-lg border border-border bg-card/60 p-2">
         <p class="text-[11px] text-muted-foreground">
-          Layers
+          {{ t('slicer.preview.layers') }}
         </p>
         <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
           {{ activeJob.summary?.layerCount ?? '--' }}
@@ -89,11 +91,11 @@ const baseId = useId()
       </div>
       <div class="rounded-lg border border-border bg-card/60 p-2">
         <p class="text-[11px] text-muted-foreground">
-          Filament
+          {{ t('slicer.preview.filament') }}
         </p>
         <p class="mt-0.5 text-sm font-semibold tabular-nums text-foreground">
           {{ activeJob.summary?.filamentUsedGrams !== null && activeJob.summary?.filamentUsedGrams !== undefined
-            ? `${activeJob.summary.filamentUsedGrams.toFixed(1)} g`
+            ? `${activeJob.summary.filamentUsedGrams.toFixed(1)} ${t('common.units.grams')}`
             : '--' }}
         </p>
       </div>
@@ -109,7 +111,7 @@ const baseId = useId()
     <div class="space-y-3 rounded-xl border border-border bg-card/50 p-3.5">
       <div class="flex items-center justify-between gap-2">
         <h4 class="text-xs font-semibold text-foreground">
-          Send Sliced Print to Printer
+          {{ t('slicer.preview.sendHeading') }}
         </h4>
         <span class="truncate text-[11px] text-muted-foreground">
           {{ activeJob.outputFilename }}
@@ -123,7 +125,7 @@ const baseId = useId()
         :spacing="2"
         :model-value="targetStorage"
         :disabled="sendingToPrinter"
-        aria-label="Target printer storage"
+        :aria-label="t('slicer.preview.targetStorageAria')"
         class="grid w-full grid-cols-2 gap-2"
         @update:model-value="(val) => { if (val === 'internal' || val === 'usb') emit('update:targetStorage', val) }"
       >
@@ -132,14 +134,14 @@ const baseId = useId()
           class="w-full justify-center gap-1.5 text-xs data-[state=on]:border-sky-500/50 data-[state=on]:bg-sky-500/15 data-[state=on]:text-sky-600 dark:data-[state=on]:text-sky-200"
         >
           <HardDrive class="h-3.5 w-3.5" />
-          <span>Internal</span>
+          <span>{{ t('common.storage.internal') }}</span>
         </ToggleGroupItem>
         <ToggleGroupItem
           value="usb"
           class="w-full justify-center gap-1.5 text-xs data-[state=on]:border-emerald-500/50 data-[state=on]:bg-emerald-500/15 data-[state=on]:text-emerald-600 dark:data-[state=on]:text-emerald-200"
         >
           <Usb class="h-3.5 w-3.5" />
-          <span>USB Stick</span>
+          <span>{{ t('common.storage.usbStick') }}</span>
         </ToggleGroupItem>
       </ToggleGroup>
 
@@ -151,7 +153,7 @@ const baseId = useId()
             :for="`${baseId}-start-after-upload`"
             class="cursor-pointer text-xs font-normal text-foreground"
           >
-            Start Print Immediately
+            {{ t('slicer.preview.startImmediately') }}
           </Label>
           <Switch
             :id="`${baseId}-start-after-upload`"
@@ -206,10 +208,10 @@ const baseId = useId()
         <Upload v-else class="h-4 w-4" />
         <span>
           {{ !canSendToPrinter
-            ? (readOnly ? 'Disabled in Read-Only Mode' : 'Printer Offline')
+            ? (readOnly ? t('common.locks.readOnly') : t('common.locks.printerOfflineShort'))
             : sendingToPrinter
-              ? 'Sending to Printer...'
-              : (startAfterUpload && canAutoStartPrint ? 'Upload & Print Now' : 'Upload to Printer Storage') }}
+              ? t('slicer.preview.sending')
+              : (startAfterUpload && canAutoStartPrint ? t('slicer.preview.uploadAndPrintNow') : t('slicer.preview.uploadToStorage')) }}
         </span>
       </Button>
     </div>

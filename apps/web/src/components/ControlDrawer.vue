@@ -24,6 +24,7 @@ import {
   WifiOff,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { toast } from 'vue-sonner'
 import {
   Alert,
@@ -83,6 +84,7 @@ const props = withDefaults(defineProps<{
   readOnly: false,
 })
 
+const { t } = useI18n()
 const baseId = useId()
 const nozzleInputId = `${baseId}-nozzle-temp`
 const bedInputId = `${baseId}-bed-temp`
@@ -134,13 +136,13 @@ const axesDisabled = computed(() =>
 
 const axesLockReason = computed<string | null>(() => {
   if (props.readOnly)
-    return 'Disabled in read-only mode'
+    return t('common.locks.readOnly')
   if (!props.printerConnected)
-    return 'Printer offline'
+    return t('common.locks.printerOfflineShort')
   if (isJobActive.value)
-    return 'Locked while printing'
+    return t('common.locks.whilePrinting')
   if (props.telemetry.gcodeState === 'UNKNOWN')
-    return 'Waiting for printer state'
+    return t('common.locks.waitingForState')
   return null
 })
 
@@ -329,7 +331,7 @@ onBeforeUnmount(() => {
   <Card>
     <CardHeader>
       <CardTitle class="text-sm font-semibold">
-        Printer Controls
+        {{ t('controls.controls.title') }}
       </CardTitle>
     </CardHeader>
 
@@ -341,7 +343,7 @@ onBeforeUnmount(() => {
       >
         <Lock class="size-3.5 text-amber-300" />
         <AlertDescription class="text-xs text-amber-200">
-          Read-only mode is active. Printer controls are disabled.
+          {{ t('controls.controls.readOnlyAlert') }}
         </AlertDescription>
       </Alert>
 
@@ -352,7 +354,7 @@ onBeforeUnmount(() => {
       >
         <WifiOff class="size-3.5 text-muted-foreground" />
         <AlertDescription class="text-xs">
-          Printer is offline. Controls will unlock when connected.
+          {{ t('controls.controls.offlineAlert') }}
         </AlertDescription>
       </Alert>
 
@@ -361,13 +363,13 @@ onBeforeUnmount(() => {
         <div class="flex items-center justify-between gap-2">
           <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             <Thermometer class="size-3.5 text-orange-400" />
-            <span>Temperatures</span>
+            <span>{{ t('controls.controls.temperatures.heading') }}</span>
           </h3>
           <Badge
             variant="secondary"
             class="font-normal tabular-nums text-muted-foreground"
           >
-            Nozzle 0–{{ NOZZLE_MAX_TEMP }}°C · Bed 0–{{ BED_MAX_TEMP }}°C
+            {{ t('controls.controls.temperatures.rangeBadge', { nozzleMax: NOZZLE_MAX_TEMP, bedMax: BED_MAX_TEMP }) }}
           </Badge>
         </div>
 
@@ -389,7 +391,7 @@ onBeforeUnmount(() => {
                 v-else
                 class="size-3.5 text-orange-400"
               />
-              <span>{{ preset.label }}</span>
+              <span>{{ t(preset.labelKey) }}</span>
             </span>
             <span class="text-[11px] font-normal tabular-nums text-muted-foreground">
               {{ preset.nozzle }}°C / {{ preset.bed }}°C
@@ -408,7 +410,7 @@ onBeforeUnmount(() => {
                 :for="nozzleInputId"
                 class="text-xs font-medium text-foreground"
               >
-                Nozzle Target
+                {{ t('controls.controls.temperatures.nozzleTarget') }}
               </Label>
               <span class="text-[11px] tabular-nums text-muted-foreground">
                 {{ telemetry.nozzleTemp.toFixed(1) }}°C / {{ telemetry.nozzleTargetTemp }}°C
@@ -439,7 +441,7 @@ onBeforeUnmount(() => {
                 :disabled="controlsDisabled"
                 class="h-10 px-3.5"
               >
-                Apply
+                {{ t('common.actions.apply') }}
               </Button>
             </div>
           </form>
@@ -454,7 +456,7 @@ onBeforeUnmount(() => {
                 :for="bedInputId"
                 class="text-xs font-medium text-foreground"
               >
-                Heatbed Target
+                {{ t('controls.controls.temperatures.bedTarget') }}
               </Label>
               <span class="text-[11px] tabular-nums text-muted-foreground">
                 {{ telemetry.bedTemp.toFixed(1) }}°C / {{ telemetry.bedTargetTemp }}°C
@@ -485,7 +487,7 @@ onBeforeUnmount(() => {
                 :disabled="controlsDisabled"
                 class="h-10 px-3.5"
               >
-                Apply
+                {{ t('common.actions.apply') }}
               </Button>
             </div>
           </form>
@@ -498,7 +500,7 @@ onBeforeUnmount(() => {
       <section class="space-y-2">
         <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           <Gauge class="size-3.5" />
-          <span>Print Speed</span>
+          <span>{{ t('controls.controls.printSpeed.heading') }}</span>
         </h3>
         <ToggleGroup
           type="single"
@@ -506,7 +508,7 @@ onBeforeUnmount(() => {
           :spacing="2"
           :model-value="String(telemetry.speedLevel)"
           :disabled="controlsDisabled"
-          aria-label="Print speed"
+          :aria-label="t('controls.controls.printSpeed.ariaLabel')"
           class="grid w-full grid-cols-2 gap-2 sm:grid-cols-4"
           @update:model-value="(v) => { if (v) selectSpeed(Number(v) as PrintSpeedLevel) }"
         >
@@ -516,7 +518,7 @@ onBeforeUnmount(() => {
             :value="String(option.level)"
             class="h-10 w-full border-border bg-secondary/40 text-foreground hover:bg-secondary data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary/90 data-[state=on]:hover:text-primary-foreground"
           >
-            {{ option.label }}
+            {{ t(option.labelKey) }}
           </ToggleGroupItem>
         </ToggleGroup>
       </section>
@@ -527,7 +529,7 @@ onBeforeUnmount(() => {
       <section class="space-y-3">
         <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           <Fan class="size-3.5 text-sky-400" />
-          <span>Fans</span>
+          <span>{{ t('controls.controls.fans.heading') }}</span>
         </h3>
 
         <div class="space-y-4 rounded-xl border border-border bg-muted/40 p-3.5">
@@ -538,7 +540,7 @@ onBeforeUnmount(() => {
           >
             <div class="flex items-center justify-between gap-2 text-xs">
               <span class="font-medium text-foreground">
-                {{ fan.label }}
+                {{ t(fan.labelKey) }}
               </span>
               <span class="font-semibold tabular-nums text-foreground">
                 {{ fanDrafts[fan.key] }}%
@@ -550,7 +552,7 @@ onBeforeUnmount(() => {
               :max="100"
               :step="1"
               :disabled="controlsDisabled"
-              :aria-label="fan.label"
+              :aria-label="t(fan.labelKey)"
               @update:model-value="(val) => { if (val?.[0] !== undefined) handleFanInput(fan.key, val[0]) }"
               @value-commit="(val) => { if (val[0] !== undefined) handleFanCommit(fan.key, val[0]) }"
               @pointerup="releaseFanDrag(fan.key)"
@@ -568,7 +570,7 @@ onBeforeUnmount(() => {
         <div class="flex items-center justify-between gap-2">
           <h3 class="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             <Move class="size-3.5 text-primary" />
-            <span>Jog &amp; Homing</span>
+            <span>{{ t('controls.controls.jog.heading') }}</span>
           </h3>
           <Badge
             v-if="axesLockReason"
@@ -581,7 +583,7 @@ onBeforeUnmount(() => {
 
         <div class="space-y-2">
           <p class="text-xs text-muted-foreground">
-            Step size
+            {{ t('controls.controls.jog.stepSize') }}
           </p>
           <ToggleGroup
             type="single"
@@ -589,7 +591,7 @@ onBeforeUnmount(() => {
             :spacing="2"
             :model-value="String(selectedStep)"
             :disabled="axesDisabled"
-            aria-label="Jog step size"
+            :aria-label="t('controls.controls.jog.stepSizeAriaLabel')"
             class="grid w-full grid-cols-4 gap-2"
             @update:model-value="(v) => { if (v) selectedStep = Number(v) as JogStep }"
           >
@@ -599,7 +601,7 @@ onBeforeUnmount(() => {
               :value="String(step)"
               class="h-10 w-full border-border bg-secondary/40 tabular-nums text-foreground hover:bg-secondary data-[state=on]:border-primary data-[state=on]:bg-primary data-[state=on]:text-primary-foreground data-[state=on]:hover:bg-primary/90 data-[state=on]:hover:text-primary-foreground"
             >
-              {{ step }} mm
+              {{ step }} {{ t('common.units.mm') }}
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
@@ -610,7 +612,7 @@ onBeforeUnmount(() => {
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move Y +${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'Y', sign: '+', step: selectedStep })"
               class="h-12 flex-col gap-0.5 px-2"
               @click="jogAxis('Y', 1)"
             >
@@ -622,7 +624,7 @@ onBeforeUnmount(() => {
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move X -${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'X', sign: '-', step: selectedStep })"
               class="h-12 flex-col gap-0.5 px-2"
               @click="jogAxis('X', -1)"
             >
@@ -633,18 +635,18 @@ onBeforeUnmount(() => {
             <Button
               variant="default"
               :disabled="axesDisabled"
-              aria-label="Home all axes"
+              :aria-label="t('controls.controls.jog.homeAllAriaLabel')"
               class="h-12 flex-col gap-0.5 px-2"
               @click="homeAllAxes"
             >
               <Home class="size-4" />
-              <span class="text-[10px] leading-none">Home</span>
+              <span class="text-[10px] leading-none">{{ t('controls.controls.jog.homeLabel') }}</span>
             </Button>
 
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move X +${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'X', sign: '+', step: selectedStep })"
               class="h-12 flex-col gap-0.5 px-2"
               @click="jogAxis('X', 1)"
             >
@@ -656,7 +658,7 @@ onBeforeUnmount(() => {
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move Y -${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'Y', sign: '-', step: selectedStep })"
               class="h-12 flex-col gap-0.5 px-2"
               @click="jogAxis('Y', -1)"
             >
@@ -670,7 +672,7 @@ onBeforeUnmount(() => {
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move Z +${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'Z', sign: '+', step: selectedStep })"
               class="h-12 w-16 flex-col gap-0.5 px-2"
               @click="jogAxis('Z', 1)"
             >
@@ -685,7 +687,7 @@ onBeforeUnmount(() => {
             <Button
               variant="secondary"
               :disabled="axesDisabled"
-              :aria-label="`Move Z -${selectedStep} mm`"
+              :aria-label="t('controls.controls.jog.moveAxisAriaLabel', { axis: 'Z', sign: '-', step: selectedStep })"
               class="h-12 w-16 flex-col gap-0.5 px-2"
               @click="jogAxis('Z', -1)"
             >

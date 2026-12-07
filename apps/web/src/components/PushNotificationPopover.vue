@@ -2,6 +2,7 @@
 import type { PushMinSeverity } from '@/composables/usePushNotifications'
 import { Bell, BellOff, BellRing, Send } from '@lucide/vue'
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,10 +14,12 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { usePushNotifications } from '@/composables/usePushNotifications'
 
-const SEVERITY_OPTIONS: ReadonlyArray<{ value: PushMinSeverity, label: string }> = [
-  { value: 'warning', label: 'Warnung' },
-  { value: 'error', label: 'Fehler' },
-  { value: 'fatal', label: 'Kritisch' },
+const { t } = useI18n()
+
+const SEVERITY_OPTIONS: ReadonlyArray<{ value: PushMinSeverity, labelKey: string }> = [
+  { value: 'warning', labelKey: 'push.events.minSeverity.warning' },
+  { value: 'error', labelKey: 'push.events.minSeverity.error' },
+  { value: 'fatal', labelKey: 'push.events.minSeverity.fatal' },
 ]
 
 const {
@@ -35,24 +38,24 @@ const {
 const statusBadge = computed(() => {
   if (!isBrowserSupported) {
     return {
-      label: 'Nicht unterstützt',
+      label: t('push.status.unsupported'),
       class: 'border-border bg-muted/40 text-muted-foreground',
     }
   }
   if (isDenied.value) {
     return {
-      label: 'Blockiert',
+      label: t('push.status.blocked'),
       class: 'border-red-500/30 bg-red-500/15 text-red-300',
     }
   }
   if (isSubscribed.value) {
     return {
-      label: 'Aktiv',
+      label: t('push.status.active'),
       class: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
     }
   }
   return {
-    label: 'Aus',
+    label: t('push.status.off'),
     class: 'border-border bg-muted/40 text-muted-foreground',
   }
 })
@@ -66,7 +69,7 @@ const statusBadge = computed(() => {
         variant="outline"
         size="sm"
         class="relative h-8 w-8 rounded-full bg-card/80 p-0 text-foreground/90"
-        aria-label="Push-Benachrichtigungen konfigurieren"
+        :aria-label="t('push.configureAriaLabel')"
       >
         <BellOff
           v-if="isDenied || !isBrowserSupported"
@@ -94,7 +97,7 @@ const statusBadge = computed(() => {
     >
       <div class="flex items-center justify-between gap-2">
         <p class="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Push-Benachrichtigungen
+          {{ t('push.title') }}
         </p>
         <Badge
           variant="outline"
@@ -109,23 +112,23 @@ const statusBadge = computed(() => {
         v-if="!isBrowserSupported"
         class="rounded-md border border-border/60 bg-muted/30 p-2.5 text-[11px] leading-relaxed text-muted-foreground"
       >
-        Web Push wird in diesem Browser nicht unterstützt. Auf iOS muss die App zuerst zum Home-Bildschirm hinzugefügt werden.
+        {{ t('push.unsupportedMessage') }}
       </div>
 
       <template v-else>
         <div class="flex items-center justify-between gap-3">
           <div class="space-y-0.5">
             <p class="font-medium text-foreground">
-              Push aktivieren
+              {{ t('push.enable.title') }}
             </p>
             <p class="text-[11px] text-muted-foreground">
-              Benachrichtigungen auch im Hintergrund
+              {{ t('push.enable.description') }}
             </p>
           </div>
           <Switch
             :model-value="isSubscribed"
             :disabled="isBusy || isDenied || !swAvailable"
-            aria-label="Push-Benachrichtigungen aktivieren"
+            :aria-label="t('push.enable.ariaLabel')"
             @update:model-value="(val) => { void toggleEnabled(Boolean(val)) }"
           />
         </div>
@@ -134,35 +137,35 @@ const statusBadge = computed(() => {
           v-if="isDenied"
           class="rounded-md border border-red-500/30 bg-red-500/10 p-2.5 text-[11px] leading-relaxed text-red-200"
         >
-          Benachrichtigungen wurden im Browser blockiert. Bitte in den Website-Einstellungen erlauben.
+          {{ t('push.blockedMessage') }}
         </div>
 
         <div
           v-else-if="!swAvailable"
           class="rounded-md border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] leading-relaxed text-amber-200"
         >
-          Service Worker nicht aktiv. Push-Benachrichtigungen funktionieren im Production-Build bzw. in der installierten PWA.
+          {{ t('push.swUnavailableMessage') }}
         </div>
 
         <Separator />
 
         <div class="space-y-2.5">
           <p class="text-[11px] font-medium text-muted-foreground">
-            Ereignisse
+            {{ t('push.events.heading') }}
           </p>
 
           <div class="flex items-center justify-between gap-3">
             <div class="space-y-0.5">
               <p class="font-medium text-foreground">
-                Druck abgeschlossen
+                {{ t('push.events.printFinished.title') }}
               </p>
               <p class="text-[11px] text-muted-foreground">
-                Wenn ein Druckauftrag fertig ist
+                {{ t('push.events.printFinished.description') }}
               </p>
             </div>
             <Switch
               :model-value="preferences.onPrintFinished"
-              aria-label="Bei abgeschlossenem Druck benachrichtigen"
+              :aria-label="t('push.events.printFinished.ariaLabel')"
               @update:model-value="(val) => { void updatePreferences({ onPrintFinished: Boolean(val) }) }"
             />
           </div>
@@ -170,15 +173,15 @@ const statusBadge = computed(() => {
           <div class="flex items-center justify-between gap-3">
             <div class="space-y-0.5">
               <p class="font-medium text-foreground">
-                Probleme &amp; Fehler
+                {{ t('push.events.problems.title') }}
               </p>
               <p class="text-[11px] text-muted-foreground">
-                Bei Druckabbruch oder HMS-Meldungen
+                {{ t('push.events.problems.description') }}
               </p>
             </div>
             <Switch
               :model-value="preferences.onProblem"
-              aria-label="Bei Problemen und Fehlern benachrichtigen"
+              :aria-label="t('push.events.problems.ariaLabel')"
               @update:model-value="(val) => { void updatePreferences({ onProblem: Boolean(val) }) }"
             />
           </div>
@@ -188,11 +191,11 @@ const statusBadge = computed(() => {
             class="space-y-1.5 pt-0.5"
           >
             <p class="text-[11px] text-muted-foreground">
-              Mindest-Schweregrad (HMS)
+              {{ t('push.events.minSeverity.label') }}
             </p>
             <div
               role="group"
-              aria-label="Mindest-Schweregrad"
+              :aria-label="t('push.events.minSeverity.ariaLabel')"
               class="grid grid-cols-3 gap-1 rounded-md border border-border/60 bg-muted/30 p-1"
             >
               <button
@@ -205,7 +208,7 @@ const statusBadge = computed(() => {
                   : 'text-muted-foreground hover:text-foreground'"
                 @click="() => { void updatePreferences({ minSeverity: option.value }) }"
               >
-                {{ option.label }}
+                {{ t(option.labelKey) }}
               </button>
             </div>
           </div>
@@ -222,7 +225,7 @@ const statusBadge = computed(() => {
             @click="() => { void sendTestNotification() }"
           >
             <Send class="size-3" />
-            {{ isTesting ? 'Sende Test...' : 'Test-Benachrichtigung senden' }}
+            {{ isTesting ? t('push.test.sending') : t('push.test.send') }}
           </Button>
         </template>
       </template>
