@@ -93,4 +93,22 @@ describe('parseEnv', () => {
     expect(() => parseEnv({ ...BASE_LIVE_ENV, BAMBU_SERIAL: '' })).toThrow()
     expect(() => parseEnv({ ...BASE_LIVE_ENV, BAMBU_ACCESS_CODE: '' })).toThrow()
   })
+
+  it('parses optional push and data directory environment variables and rejects partial VAPID keys', () => {
+    const env = parseEnv({
+      BAMBU_MOCK: 'true',
+      DATA_DIR: '/var/lib/bambu-sprout',
+      VAPID_PUBLIC_KEY: 'pub-key',
+      VAPID_PRIVATE_KEY: 'priv-key',
+      VAPID_SUBJECT: 'mailto:admin@example.com',
+    })
+
+    expect(env.DATA_DIR).toBe('/var/lib/bambu-sprout')
+    expect(env.VAPID_PUBLIC_KEY).toBe('pub-key')
+    expect(env.VAPID_PRIVATE_KEY).toBe('priv-key')
+    expect(env.VAPID_SUBJECT).toBe('mailto:admin@example.com')
+
+    expect(() => parseEnv({ BAMBU_MOCK: 'true', VAPID_PUBLIC_KEY: 'only-pub' })).toThrow()
+    expect(() => parseEnv({ BAMBU_MOCK: 'true', VAPID_PRIVATE_KEY: 'only-priv' })).toThrow()
+  })
 })

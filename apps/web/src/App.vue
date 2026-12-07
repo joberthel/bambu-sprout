@@ -17,6 +17,7 @@ import ControlDrawer from '@/components/ControlDrawer.vue'
 import FileBrowser from '@/components/FileBrowser.vue'
 import HmsBanner from '@/components/HmsBanner.vue'
 import LiveDashboard from '@/components/LiveDashboard.vue'
+import PushNotificationPopover from '@/components/PushNotificationPopover.vue'
 import SlicerDrawer from '@/components/SlicerDrawer.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -163,6 +164,8 @@ const connectionSummary = computed(() => {
             </div>
 
             <div class="flex shrink-0 items-center gap-2">
+              <PushNotificationPopover />
+
               <!-- Consolidated Connection Status Popover -->
               <Popover>
                 <PopoverTrigger as-child>
