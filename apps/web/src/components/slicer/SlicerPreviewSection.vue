@@ -13,6 +13,7 @@ import {
 } from '@lucide/vue'
 import { useId } from 'vue'
 import GcodePreview3d from '@/components/GcodePreview3d.vue'
+import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -31,6 +32,7 @@ defineProps<{
   useAms: boolean
   bedLeveling: boolean
   flowCalibration: boolean
+  hasAms?: boolean
   canAutoStartPrint: boolean
   canSendToPrinter: boolean
   readOnly: boolean
@@ -143,7 +145,7 @@ const baseId = useId()
 
       <Separator />
 
-      <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div class="space-y-2.5">
         <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3 py-2">
           <Label
             :for="`${baseId}-start-after-upload`"
@@ -159,50 +161,17 @@ const baseId = useId()
           />
         </div>
 
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3 py-2">
-          <Label
-            :for="`${baseId}-use-ams`"
-            class="cursor-pointer text-xs font-normal text-foreground"
-          >
-            Use AMS Mapping
-          </Label>
-          <Switch
-            :id="`${baseId}-use-ams`"
-            :model-value="useAms"
-            :disabled="sendingToPrinter"
-            @update:model-value="val => emit('update:useAms', val)"
-          />
-        </div>
-
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3 py-2">
-          <Label
-            :for="`${baseId}-bed-leveling`"
-            class="cursor-pointer text-xs font-normal text-foreground"
-          >
-            Bed Leveling
-          </Label>
-          <Switch
-            :id="`${baseId}-bed-leveling`"
-            :model-value="bedLeveling"
-            :disabled="sendingToPrinter"
-            @update:model-value="val => emit('update:bedLeveling', val)"
-          />
-        </div>
-
-        <div class="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/50 px-3 py-2">
-          <Label
-            :for="`${baseId}-flow-calibration`"
-            class="cursor-pointer text-xs font-normal text-foreground"
-          >
-            Flow Calibration
-          </Label>
-          <Switch
-            :id="`${baseId}-flow-calibration`"
-            :model-value="flowCalibration"
-            :disabled="sendingToPrinter"
-            @update:model-value="val => emit('update:flowCalibration', val)"
-          />
-        </div>
+        <PrintLaunchPanel
+          :bed-leveling="bedLeveling"
+          :flow-calibration="flowCalibration"
+          :use-ams="useAms"
+          :has-ams="hasAms"
+          :show-timelapse="false"
+          :disabled="sendingToPrinter"
+          @update:bed-leveling="val => emit('update:bedLeveling', val)"
+          @update:flow-calibration="val => emit('update:flowCalibration', val)"
+          @update:use-ams="val => emit('update:useAms', val)"
+        />
       </div>
 
       <Alert

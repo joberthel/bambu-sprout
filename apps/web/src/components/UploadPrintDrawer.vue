@@ -11,6 +11,7 @@ import {
   X,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
+import PrintLaunchPanel from '@/components/PrintLaunchPanel.vue'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,7 +23,6 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from '@/components/ui/drawer'
-import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { Separator } from '@/components/ui/separator'
@@ -74,13 +74,7 @@ const emit = defineEmits<{
 
 const baseId = useId()
 const fileInputId = `${baseId}-file`
-const plateInputId = `${baseId}-plate`
-const plateErrorId = `${baseId}-plate-error`
 const startAfterUploadId = `${baseId}-start-after-upload`
-const bedLevelingId = `${baseId}-bed-leveling`
-const flowCalibrationId = `${baseId}-flow-calibration`
-const recordTimelapseId = `${baseId}-record-timelapse`
-const useAmsId = `${baseId}-use-ams`
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
@@ -653,69 +647,18 @@ onBeforeUnmount(() => {
               />
             </Label>
 
-            <div
+            <PrintLaunchPanel
               v-if="startAfterUpload && canAutoStartPrint"
-              class="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3"
-            >
-              <div v-if="isSelectedThreeMf" class="space-y-1.5">
-                <div class="flex items-center justify-between gap-3">
-                  <div>
-                    <Label :for="plateInputId" class="text-xs font-medium text-foreground">
-                      Build Plate
-                    </Label>
-                    <p class="text-[11px] text-muted-foreground">
-                      Plate index inside the .3mf project (1–32)
-                    </p>
-                  </div>
-                  <Input
-                    :id="plateInputId"
-                    v-model="plateNumber"
-                    type="number"
-                    inputmode="numeric"
-                    min="1"
-                    max="32"
-                    step="1"
-                    :disabled="uploading"
-                    :aria-invalid="plateValidationError ? 'true' : undefined"
-                    :aria-describedby="plateValidationError ? plateErrorId : undefined"
-                    class="h-9 w-20 text-center text-xs font-semibold tabular-nums md:text-xs"
-                  />
-                </div>
-                <p
-                  v-if="plateValidationError"
-                  :id="plateErrorId"
-                  role="alert"
-                  class="text-[11px] text-destructive"
-                >
-                  {{ plateValidationError }}
-                </p>
-              </div>
-
-              <Separator v-if="isSelectedThreeMf" />
-
-              <Label :for="bedLevelingId" class="cursor-pointer justify-between gap-3 py-0.5">
-                <span class="text-xs font-normal text-foreground">Auto Bed Leveling</span>
-                <Switch :id="bedLevelingId" v-model="bedLeveling" :disabled="uploading" />
-              </Label>
-
-              <Label :for="flowCalibrationId" class="cursor-pointer justify-between gap-3 py-0.5">
-                <span class="text-xs font-normal text-foreground">Flow Dynamics Calibration</span>
-                <Switch :id="flowCalibrationId" v-model="flowCalibration" :disabled="uploading" />
-              </Label>
-
-              <Label :for="recordTimelapseId" class="cursor-pointer justify-between gap-3 py-0.5">
-                <span class="text-xs font-normal text-foreground">Record Timelapse</span>
-                <Switch :id="recordTimelapseId" v-model="recordTimelapse" :disabled="uploading" />
-              </Label>
-
-              <Label :for="useAmsId" class="cursor-pointer justify-between gap-3 py-0.5">
-                <span class="text-xs font-normal text-foreground">
-                  Use AMS
-                  <span v-if="!hasAms" class="text-[11px] text-muted-foreground">(external spool if off)</span>
-                </span>
-                <Switch :id="useAmsId" v-model="useAms" :disabled="uploading" />
-              </Label>
-            </div>
+              v-model:plate-number="plateNumber"
+              v-model:bed-leveling="bedLeveling"
+              v-model:flow-calibration="flowCalibration"
+              v-model:record-timelapse="recordTimelapse"
+              v-model:use-ams="useAms"
+              :is-three-mf="isSelectedThreeMf"
+              :plate-error="plateValidationError"
+              :has-ams="hasAms"
+              :disabled="uploading"
+            />
           </div>
 
           <!-- Progress -->
