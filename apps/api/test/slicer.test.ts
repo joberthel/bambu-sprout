@@ -561,4 +561,75 @@ describe('slicer client & API routes', () => {
     })
     expect((await downClient.getProfiles()).available).toBe(false)
   })
+
+  it('supports /api/slicer/slice with multi-object files and plateObjects (copies & rotation)', async () => {
+    const bridge = createIdleConnectedBridge()
+    const storage = new MockStorageClient()
+    const app = await buildServer({
+      bridge,
+      storage,
+      go2rtcUrl: 'http://127.0.0.1:1984',
+      mock: true,
+    })
+
+    const form = new FormData()
+    form.append('files', new Blob(['solid cube\nendsolid cube\n']), 'cube.stl')
+    form.append('files', new Blob(['v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n']), 'bracket.obj')
+    form.append('config', JSON.stringify({
+      filename: 'cube.stl',
+      filaments: [
+        { profileId: 'Bambu PLA Basic @BBL P2S', colorHex: '#00AE42', amsSlotIndex: 0 },
+      ],
+      overrides: { layerHeight: 0.2, infillDensity: 15, wallLoops: 2 },
+    }))
+    form.append('plateObjects', JSON.stringify([
+      {
+        fileIndex: 0,
+        copies: 2,
+        rotationX: 0,
+        rotationY: 0,
+        rotationZ: 90,
+      },
+      {
+        fileIndex: 1,
+        copies: 1,
+        rotationX: 0,
+        rotationY: 90,
+        rotationZ: 0,
+      },
+    ]))
+
+    const req = new Request('http://localhost/api/slicer/slice', { method: 'POST', body: form })
+    const body = Buffer.from(await req.arrayBuffer())
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/slicer/slice',
+      headers: {
+        'content-type': req.headers.get('content-type')!,
+      },
+      payload: body,
+    })
+    expect(res.statusCode).toBe(202)
+    const job = res.json()
+    expect(job.status).toBe('completed')
+    expect(job.summary.estimatedSeconds).toBeGreaterThan(0)
+
+    // Backwards-compatible single `file` upload without config
+    const singleForm = new FormData()
+    singleForm.append('file', new Blob(['solid single\nendsolid single\n']), 'single.stl')
+    const singleReq = new Request('http://localhost/api/slicer/slice', { method: 'POST', body: singleForm })
+    const singleBody = Buffer.from(await singleReq.arrayBuffer())
+    const singleRes = await app.inject({
+      method: 'POST',
+      url: '/api/slicer/slice',
+      headers: {
+        'content-type': singleReq.headers.get('content-type')!,
+      },
+      payload: singleBody,
+    })
+    expect(singleRes.statusCode).toBe(202)
+    expect(singleRes.json().outputFilename).toBe('single.gcode.3mf')
+
+    await app.close()
+  })
 })

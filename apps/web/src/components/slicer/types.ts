@@ -89,6 +89,16 @@ export interface SliceJobView {
   outputSizeBytes: number | null
 }
 
+export interface PlateObject {
+  id: string
+  file: File
+  name: string
+  copies: number
+  rotationX: number
+  rotationY: number
+  rotationZ: number
+}
+
 export interface SlotAssignment {
   slotIndex: number
   label: string

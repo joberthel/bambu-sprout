@@ -5,6 +5,7 @@ import type {
   BrimType,
   FilamentProfile,
   ModelInspectionResult,
+  PlateObject,
   ProcessProfile,
   ProfilesResponse,
   SliceJobView,
@@ -15,12 +16,19 @@ import type { PrinterStorageState } from '@/composables/usePrinterWs'
 import type { PrinterFile, StorageSource } from '@/lib/printerFiles'
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
+  CopyPlus,
   FileBox,
+  Layers,
+  Plus,
   Scissors,
-  Upload,
-  X,
+  Sliders,
+  Trash2,
+  Zap,
 } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import BuildPlatePreview3d from '@/components/slicer/BuildPlatePreview3d.vue'
 import SlicerFilamentSection from '@/components/slicer/SlicerFilamentSection.vue'
 import SlicerPreviewSection from '@/components/slicer/SlicerPreviewSection.vue'
 import SlicerSettingsSection from '@/components/slicer/SlicerSettingsSection.vue'
@@ -29,20 +37,20 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
-  CardAction,
-  CardDescription,
+  CardContent,
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
 import {
-  Drawer,
-  DrawerClose,
-  DrawerContent,
-  DrawerDescription,
-  DrawerHeader,
-  DrawerTitle,
-} from '@/components/ui/drawer'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+  Stepper,
+  StepperDescription,
+  StepperIndicator,
+  StepperItem,
+  StepperSeparator,
+  StepperTitle,
+  StepperTrigger,
+} from '@/components/ui/stepper'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   BUSY_OR_UNKNOWN_STATES,
   formatFileSize,
@@ -76,8 +84,8 @@ const VALID_MODEL_EXT = /\.(?:stl|3mf|obj|step|stp)$/i
 const baseId = useId()
 const fileInputId = `${baseId}-model-file`
 
-const drawerOpen = ref(false)
-const activeDrawerTab = ref<'configure' | 'preview'>('configure')
+const currentStep = ref(1)
+const slicerMode = ref<'quick' | 'expert'>('quick')
 const loadingProfiles = ref(false)
 const profiles = ref<ProfilesResponse>({
   available: false,
@@ -88,7 +96,8 @@ const profiles = ref<ProfilesResponse>({
   amsFilaments: [],
 })
 
-const selectedFile = ref<File | null>(null)
+const plateObjects = ref<PlateObject[]>([])
+const selectedObjectId = ref<string | null>(null)
 const isDragging = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const inspectingModel = ref(false)
@@ -125,6 +134,7 @@ const printerFeedbackSuccess = ref<string | null>(null)
 
 let pollAbortController: AbortController | null = null
 let inspectAbortController: AbortController | null = null
+let nextObjectSeq = 1
 
 const MATERIAL_FAMILY_ORDER = [
   'PLA',
@@ -313,10 +323,9 @@ const hasCompletedSlice = computed(() =>
   Boolean(activeJob.value && activeJob.value.status === 'completed' && slicedGcode.value),
 )
 
-function handleDrawerTabChange(value: string | number): void {
-  if (value === 'configure' || (value === 'preview' && hasCompletedSlice.value))
-    activeDrawerTab.value = value
-}
+const totalPlateInstances = computed(() =>
+  plateObjects.value.reduce((sum, obj) => sum + Math.max(1, obj.copies), 0),
+)
 
 const slicerBadgeText = computed(() => {
   if (!profiles.value.available)
@@ -425,29 +434,8 @@ async function fetchProfiles(): Promise<void> {
   }
 }
 
-async function handleModelPicked(file: File | null | undefined): Promise<void> {
-  sliceError.value = null
-  printerFeedbackError.value = null
-  printerFeedbackSuccess.value = null
-  if (!file)
-    return
-
-  if (!VALID_MODEL_EXT.test(file.name)) {
-    sliceError.value = 'Select a .stl, .3mf, .obj, or .step/.stp model file.'
-    return
-  }
-
-  if (file.size <= 0) {
-    sliceError.value = 'The selected model file is empty.'
-    return
-  }
-
-  selectedFile.value = file
-  activeJob.value = null
-  slicedGcode.value = null
-  activeDrawerTab.value = 'configure'
+async function inspectPrimaryFile(file: File): Promise<void> {
   inspectingModel.value = true
-
   inspectAbortController?.abort()
   const controller = new AbortController()
   inspectAbortController = controller
@@ -485,27 +473,104 @@ async function handleModelPicked(file: File | null | undefined): Promise<void> {
   }
 }
 
+async function handleFilesPicked(fileList: FileList | File[] | null | undefined): Promise<void> {
+  sliceError.value = null
+  printerFeedbackError.value = null
+  printerFeedbackSuccess.value = null
+  if (!fileList || fileList.length === 0)
+    return
+
+  const validFiles: File[] = []
+  for (const file of Array.from(fileList)) {
+    if (!VALID_MODEL_EXT.test(file.name)) {
+      sliceError.value = `Unsupported file "${file.name}". Select .stl, .3mf, .obj, or .step/.stp.`
+      continue
+    }
+    if (file.size <= 0) {
+      sliceError.value = `File "${file.name}" is empty.`
+      continue
+    }
+    validFiles.push(file)
+  }
+
+  if (validFiles.length === 0)
+    return
+
+  const wasEmpty = plateObjects.value.length === 0
+  for (const file of validFiles) {
+    const id = `obj-${nextObjectSeq++}`
+    plateObjects.value.push({
+      id,
+      file,
+      name: file.name,
+      copies: 1,
+      rotationX: 0,
+      rotationY: 0,
+      rotationZ: 0,
+    })
+    selectedObjectId.value = id
+  }
+
+  activeJob.value = null
+  slicedGcode.value = null
+
+  if (wasEmpty && validFiles[0])
+    await inspectPrimaryFile(validFiles[0])
+}
+
 function onFileChange(event: Event): void {
   const input = event.target as HTMLInputElement | null
-  void handleModelPicked(input?.files?.[0])
+  void handleFilesPicked(input?.files)
+  if (input)
+    input.value = ''
 }
 
 function onDrop(event: DragEvent): void {
   isDragging.value = false
   if (slicing.value)
     return
-  void handleModelPicked(event.dataTransfer?.files?.[0])
+  void handleFilesPicked(event.dataTransfer?.files)
 }
 
-function clearModel(): void {
+function duplicatePlateObject(id: string): void {
+  const target = plateObjects.value.find(o => o.id === id)
+  if (!target)
+    return
+  target.copies = Math.min(50, target.copies + 1)
+  selectedObjectId.value = id
+}
+
+function removePlateObject(id: string): void {
+  plateObjects.value = plateObjects.value.filter(o => o.id !== id)
+  if (selectedObjectId.value === id)
+    selectedObjectId.value = plateObjects.value[0]?.id ?? null
+  if (plateObjects.value.length === 0) {
+    inspectionResult.value = null
+    activeJob.value = null
+    slicedGcode.value = null
+    syncSlotsFromInspection(null)
+  }
+}
+
+function updateObjectRotation(payload: { id: string, rotationX: number, rotationY: number, rotationZ: number }): void {
+  const target = plateObjects.value.find(o => o.id === payload.id)
+  if (!target)
+    return
+  target.rotationX = payload.rotationX
+  target.rotationY = payload.rotationY
+  target.rotationZ = payload.rotationZ
+}
+
+function clearAllModels(): void {
   inspectAbortController?.abort()
   inspectAbortController = null
   inspectingModel.value = false
-  selectedFile.value = null
+  plateObjects.value = []
+  selectedObjectId.value = null
   inspectionResult.value = null
   activeJob.value = null
   slicedGcode.value = null
-  activeDrawerTab.value = 'configure'
+  currentStep.value = 1
   sliceError.value = null
   syncSlotsFromInspection(null)
   if (fileInputRef.value)
@@ -628,7 +693,7 @@ function onProcessPresetChange(processId: string): void {
 }
 
 async function runSlice(): Promise<void> {
-  if (!selectedFile.value || slicing.value)
+  if (plateObjects.value.length === 0 || slicing.value)
     return
   if (slotAssignments.value.length === 0 || slotAssignments.value.some(s => !s.profileId)) {
     sliceError.value = 'Select a Bambu Studio filament profile for every slot before slicing.'
@@ -647,8 +712,26 @@ async function runSlice(): Promise<void> {
   pollAbortController = controller
 
   try {
+    const primaryObject = plateObjects.value[0]!
+    const uniqueFiles: File[] = []
+    const fileIndexMap = new Map<File, number>()
+    for (const obj of plateObjects.value) {
+      if (!fileIndexMap.has(obj.file)) {
+        fileIndexMap.set(obj.file, uniqueFiles.length)
+        uniqueFiles.push(obj.file)
+      }
+    }
+
+    const plateObjectsPayload = plateObjects.value.map(obj => ({
+      fileIndex: fileIndexMap.get(obj.file) ?? 0,
+      copies: obj.copies,
+      rotationX: obj.rotationX,
+      rotationY: obj.rotationY,
+      rotationZ: obj.rotationZ,
+    }))
+
     const sliceConfig = {
-      filename: selectedFile.value.name,
+      filename: primaryObject.name,
       ...(selectedMachineId.value
         ? { machineId: selectedMachineId.value }
         : {}),
@@ -680,15 +763,18 @@ async function runSlice(): Promise<void> {
             }
           : {}),
       },
+      plateObjects: plateObjectsPayload,
     }
 
-    const res = await fetch('/api/slicer/jobs', {
+    const formData = new FormData()
+    for (const file of uniqueFiles)
+      formData.append('files', file, file.name)
+    formData.append('config', JSON.stringify(sliceConfig))
+    formData.append('plateObjects', JSON.stringify(plateObjectsPayload))
+
+    const res = await fetch('/api/slicer/slice', {
       method: 'POST',
-      headers: {
-        'content-type': 'application/octet-stream',
-        'x-slice-config': JSON.stringify(sliceConfig),
-      },
-      body: selectedFile.value,
+      body: formData,
       signal: controller.signal,
     })
 
@@ -725,7 +811,7 @@ async function runSlice(): Promise<void> {
       throw new Error('Failed to load sliced G-code for 3D preview')
 
     slicedGcode.value = await gcodeRes.text()
-    activeDrawerTab.value = 'preview'
+    currentStep.value = 3
   }
   catch (err) {
     if (controller.signal.aborted)
@@ -797,22 +883,26 @@ async function sendSlicedToPrinter(): Promise<void> {
   }
 }
 
-function openDrawer(): void {
-  drawerOpen.value = true
-  targetStorage.value = resolveDefaultStorage()
-  useAms.value = props.hasAms
-  void fetchProfiles()
+function handleStepChange(step: number | undefined): void {
+  if (typeof step !== 'number')
+    return
+  if (step === 2 && plateObjects.value.length === 0)
+    return
+  if (step === 3 && !hasCompletedSlice.value)
+    return
+  currentStep.value = step
 }
 
 watch(
   () => props.hasAms,
   (nextHasAms) => {
-    if (!drawerOpen.value)
-      useAms.value = nextHasAms
+    useAms.value = nextHasAms
   },
+  { immediate: true },
 )
 
 onMounted(() => {
+  targetStorage.value = resolveDefaultStorage()
   void fetchProfiles()
 })
 
@@ -823,247 +913,378 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Card size="sm">
-    <CardHeader>
-      <CardTitle class="flex items-center gap-2">
-        <Scissors class="h-4 w-4 text-primary" />
-        <span>Slicer &amp; 3D Preview</span>
-        <Badge
-          v-if="profiles.available"
-          variant="outline"
-          class="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-600 dark:text-emerald-300"
-        >
-          {{ slicerBadgeText }}
-        </Badge>
-      </CardTitle>
-      <CardDescription class="text-xs">
-        Slice STL/3MF models with Bambu Studio, AMS 2 Pro filaments &amp; 3D layer preview
-      </CardDescription>
-      <CardAction class="self-center">
-        <Button
-          size="sm"
-          variant="default"
-          class="shrink-0 gap-1.5"
-          @click="openDrawer"
-        >
-          <Scissors class="h-3.5 w-3.5" />
-          <span>Slice Model</span>
-        </Button>
-      </CardAction>
-    </CardHeader>
-  </Card>
-
-  <Drawer v-model:open="drawerOpen">
-    <DrawerContent class="mx-auto max-w-2xl max-h-[92dvh]">
-      <DrawerHeader class="flex flex-row items-start justify-between gap-3 border-b border-border pb-3 text-left">
-        <div class="min-w-0 space-y-0.5">
-          <DrawerTitle>Bambu Studio Slicer</DrawerTitle>
-          <DrawerDescription>
-            Configure print settings, map AMS 2 Pro filaments, and inspect the 3D G-code layers.
-          </DrawerDescription>
+  <Card class="overflow-hidden">
+    <CardHeader class="border-b border-border pb-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <CardTitle class="flex items-center gap-2 text-base">
+            <Scissors class="h-4 w-4 text-primary" />
+            <span>Bambu Studio Slicer</span>
+            <Badge
+              v-if="profiles.available"
+              variant="outline"
+              class="border-emerald-500/30 bg-emerald-500/10 text-[10px] text-emerald-600 dark:text-emerald-300"
+            >
+              {{ slicerBadgeText }}
+            </Badge>
+          </CardTitle>
         </div>
-        <DrawerClose as-child>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            class="shrink-0"
-            aria-label="Close drawer"
-          >
-            <X class="h-4 w-4" />
-          </Button>
-        </DrawerClose>
-      </DrawerHeader>
 
-      <div class="space-y-4 overflow-y-auto px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
-        <Tabs
-          :model-value="activeDrawerTab"
-          @update:model-value="handleDrawerTabChange"
+        <!-- Schnell-Modus vs. Experten-Modus -->
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          :model-value="slicerMode"
+          aria-label="Slicer mode"
+          @update:model-value="(val) => { if (val === 'quick' || val === 'expert') slicerMode = val }"
         >
-          <TabsList
-            aria-label="Slicer workflow tabs"
-            class="grid w-full grid-cols-2"
-          >
-            <TabsTrigger value="configure">
-              Configure &amp; Slice
-            </TabsTrigger>
-            <TabsTrigger value="preview" :disabled="!hasCompletedSlice">
-              3D Preview &amp; Print
-            </TabsTrigger>
-          </TabsList>
+          <ToggleGroupItem value="quick" class="gap-1.5 text-xs">
+            <Zap class="h-3.5 w-3.5" />
+            <span>Schnell-Modus</span>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="expert" class="gap-1.5 text-xs">
+            <Sliders class="h-3.5 w-3.5" />
+            <span>Experten-Modus</span>
+          </ToggleGroupItem>
+        </ToggleGroup>
+      </div>
 
-          <!-- Slicer unavailable banner -->
-          <Alert
-            v-if="!loadingProfiles && !profiles.available"
-            class="mt-4 border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
-          >
-            <AlertCircle class="h-4 w-4 text-amber-500 dark:text-amber-400" />
-            <AlertTitle class="text-xs font-medium">
-              Slicer container is not reachable
-            </AlertTitle>
-            <AlertDescription class="text-[11px] text-amber-700/90 dark:text-amber-200/80">
-              Configure <code class="font-mono">SLICER_URL</code> (or run the <code class="font-mono">bambu-slicer</code> Docker service, or use <code class="font-mono">BAMBU_MOCK=true</code>).
-            </AlertDescription>
-          </Alert>
+      <!-- 3-Step Stepper -->
+      <Stepper
+        :model-value="currentStep"
+        class="mt-4 flex w-full items-start justify-between gap-2"
+        @update:model-value="handleStepChange"
+      >
+        <StepperItem
+          :step="1"
+          class="relative flex flex-1 flex-col items-center text-center"
+        >
+          <StepperTrigger class="flex flex-col items-center gap-1.5 rounded-lg p-1.5">
+            <StepperIndicator>1</StepperIndicator>
+            <div class="space-y-0.5">
+              <StepperTitle class="text-xs font-semibold">
+                Build Plate
+              </StepperTitle>
+              <StepperDescription class="hidden text-[11px] sm:block">
+                Modelle &amp; 3D-Ausrichtung
+              </StepperDescription>
+            </div>
+          </StepperTrigger>
+          <StepperSeparator class="hidden sm:block" />
+        </StepperItem>
 
-          <TabsContent value="configure" class="mt-4 space-y-4">
-            <!-- 1. Model Picker -->
-            <section class="space-y-2">
+        <StepperItem
+          :step="2"
+          :disabled="plateObjects.length === 0"
+          class="relative flex flex-1 flex-col items-center text-center"
+        >
+          <StepperTrigger class="flex flex-col items-center gap-1.5 rounded-lg p-1.5">
+            <StepperIndicator>2</StepperIndicator>
+            <div class="space-y-0.5">
+              <StepperTitle class="text-xs font-semibold">
+                Material &amp; Settings
+              </StepperTitle>
+              <StepperDescription class="hidden text-[11px] sm:block">
+                AMS-Spulen &amp; Profile
+              </StepperDescription>
+            </div>
+          </StepperTrigger>
+          <StepperSeparator class="hidden sm:block" />
+        </StepperItem>
+
+        <StepperItem
+          :step="3"
+          :disabled="!hasCompletedSlice"
+          class="relative flex flex-1 flex-col items-center text-center"
+        >
+          <StepperTrigger class="flex flex-col items-center gap-1.5 rounded-lg p-1.5">
+            <StepperIndicator>3</StepperIndicator>
+            <div class="space-y-0.5">
+              <StepperTitle class="text-xs font-semibold">
+                3D-Preview &amp; Druck
+              </StepperTitle>
+              <StepperDescription class="hidden text-[11px] sm:block">
+                Layer prüfen &amp; starten
+              </StepperDescription>
+            </div>
+          </StepperTrigger>
+        </StepperItem>
+      </Stepper>
+    </CardHeader>
+
+    <CardContent class="space-y-4 pt-4">
+      <!-- Slicer unavailable banner -->
+      <Alert
+        v-if="!loadingProfiles && !profiles.available"
+        class="border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+      >
+        <AlertCircle class="h-4 w-4 text-amber-500 dark:text-amber-400" />
+        <AlertTitle class="text-xs font-medium">
+          Slicer container is not reachable
+        </AlertTitle>
+        <AlertDescription class="text-[11px] text-amber-700/90 dark:text-amber-200/80">
+          Configure <code class="font-mono">SLICER_URL</code> (or run the <code class="font-mono">bambu-slicer</code> Docker service, or use <code class="font-mono">BAMBU_MOCK=true</code>).
+        </AlertDescription>
+      </Alert>
+
+      <!-- STEP 1: Build Plate & 3D-Ausrichtung -->
+      <div v-show="currentStep === 1" class="space-y-4">
+        <input
+          :id="fileInputId"
+          ref="fileInputRef"
+          type="file"
+          multiple
+          accept=".stl,.3mf,.obj,.step,.stp"
+          class="sr-only"
+          @change="onFileChange"
+        >
+
+        <div class="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+          <!-- Left: Dropzone & Object List -->
+          <div class="space-y-3 lg:col-span-5">
+            <div
+              class="rounded-xl border border-dashed p-4 text-center transition"
+              :class="isDragging
+                ? 'border-primary bg-primary/10'
+                : 'border-border bg-card/50 hover:border-muted-foreground/50'"
+              @dragover.prevent="isDragging = true"
+              @dragleave.prevent="isDragging = false"
+              @drop.prevent="onDrop"
+            >
+              <FileBox class="mx-auto h-6 w-6 text-muted-foreground" />
+              <p class="mt-1.5 text-xs font-medium text-foreground">
+                3D-Modelle hier ablegen (.stl, .3mf, .obj, .step)
+              </p>
+              <p class="mt-0.5 text-[11px] text-muted-foreground">
+                Mehrfachauswahl möglich — automatisches Build-Plate-Arrangement
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                class="mt-2.5 gap-1.5"
+                :disabled="slicing"
+                @click="fileInputRef?.click()"
+              >
+                <Plus class="h-3.5 w-3.5" />
+                <span>{{ plateObjects.length > 0 ? '+ Objekt hinzufügen' : 'Modelle auswählen' }}</span>
+              </Button>
+            </div>
+
+            <!-- Compact Object List -->
+            <div v-if="plateObjects.length > 0" class="space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  1. 3D Model (.stl / .3mf / .obj / .step)
+                  Objekte ({{ plateObjects.length }} · {{ totalPlateInstances }} Instanzen)
                 </h3>
                 <Button
-                  v-if="selectedFile && !slicing"
                   type="button"
                   variant="ghost"
                   size="xs"
                   class="text-muted-foreground hover:text-foreground"
-                  @click="clearModel"
+                  :disabled="slicing"
+                  @click="clearAllModels"
                 >
-                  Clear
+                  Alle entfernen
                 </Button>
               </div>
 
-              <input
-                :id="fileInputId"
-                ref="fileInputRef"
-                type="file"
-                accept=".stl,.3mf,.obj,.step,.stp"
-                class="sr-only"
-                @change="onFileChange"
-              >
-
-              <div
-                v-if="!selectedFile"
-                class="rounded-xl border border-dashed p-5 text-center transition"
-                :class="isDragging
-                  ? 'border-primary bg-primary/10'
-                  : 'border-border bg-card/50 hover:border-muted-foreground/50'"
-                @dragover.prevent="isDragging = true"
-                @dragleave.prevent="isDragging = false"
-                @drop.prevent="onDrop"
-              >
-                <FileBox class="mx-auto h-7 w-7 text-muted-foreground" />
-                <p class="mt-2 text-sm font-medium text-foreground">
-                  Drop an STL or 3MF file here
-                </p>
-                <p class="mt-0.5 text-xs text-muted-foreground">
-                  Supports single-part STLs and multi-material 3MF projects
-                </p>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  class="mt-3 gap-1.5"
-                  @click="fileInputRef?.click()"
+              <div class="space-y-1.5">
+                <div
+                  v-for="obj in plateObjects"
+                  :key="obj.id"
+                  class="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition cursor-pointer"
+                  :class="selectedObjectId === obj.id
+                    ? 'border-primary bg-primary/10'
+                    : 'border-border bg-card/60 hover:border-muted-foreground/50'"
+                  @click="selectedObjectId = obj.id"
                 >
-                  <Upload class="h-3.5 w-3.5" />
-                  <span>Choose Model</span>
-                </Button>
-              </div>
-
-              <div
-                v-else
-                class="flex items-center justify-between gap-3 rounded-xl border border-border bg-card/70 px-3 py-2.5"
-              >
-                <div class="flex min-w-0 items-center gap-2.5">
-                  <FileBox class="h-5 w-5 shrink-0 text-primary" />
-                  <div class="min-w-0">
-                    <p class="truncate text-xs font-semibold text-foreground">
-                      {{ selectedFile.name }}
-                    </p>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate text-xs font-semibold text-foreground">
+                        {{ obj.name }}
+                      </span>
+                      <Badge variant="secondary" class="h-4 px-1.5 text-[10px] tabular-nums">
+                        {{ obj.copies }}×
+                      </Badge>
+                    </div>
                     <p class="text-[11px] text-muted-foreground">
-                      {{ formatFileSize(selectedFile.size) }}
-                      <template v-if="inspectingModel">
-                        · Inspecting model...
-                      </template>
-                      <template v-else-if="inspectionResult">
-                        · {{ inspectionResult.format.toUpperCase() }} · {{ inspectionResult.filamentSlots.length }} material slot{{ inspectionResult.filamentSlots.length === 1 ? '' : 's' }}
+                      {{ formatFileSize(obj.file.size) }}
+                      <template v-if="obj.rotationX || obj.rotationY || obj.rotationZ">
+                        · {{ obj.rotationX }}°/{{ obj.rotationY }}°/{{ obj.rotationZ }}°
                       </template>
                     </p>
                   </div>
+
+                  <div class="flex shrink-0 items-center gap-1" @click.stop>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      class="gap-1 px-2 text-[11px]"
+                      title="Duplizieren (+1)"
+                      :disabled="slicing"
+                      @click="duplicatePlateObject(obj.id)"
+                    >
+                      <CopyPlus class="h-3 w-3" />
+                      <span>+1</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="Objekt entfernen"
+                      class="text-muted-foreground hover:text-destructive"
+                      :disabled="slicing"
+                      @click="removePlateObject(obj.id)"
+                    >
+                      <Trash2 class="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
-
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon-sm"
-                  aria-label="Remove selected model"
-                  :disabled="slicing"
-                  class="shrink-0"
-                  @click="clearModel"
-                >
-                  <X class="h-4 w-4" />
-                </Button>
               </div>
-            </section>
+            </div>
 
-            <!-- 2. AMS 2 Pro & Filament Mapping -->
-            <SlicerFilamentSection
-              :slot-assignments="slotAssignments"
-              :ams-filaments="profiles.amsFilaments"
-              :available-material-families="availableMaterialFamilies"
-              :loading-profiles="loadingProfiles"
-              :get-filtered-filaments-for-slot="getFilteredFilamentsForSlot"
-              :format-filament-option-label="formatFilamentOptionLabel"
-              :format-profile-meta-summary="formatProfileMetaSummary"
-              @refresh="fetchProfiles"
-              @add-slot="addExtraFilamentSlot"
-              @remove-slot="removeFilamentSlot"
-              @ams-change="onSlotAmsChange"
-              @material-change="onSlotMaterialChange"
-              @profile-change="onSlotProfileChange"
-              @color-change="onSlotColorChange"
-            />
+            <Alert v-if="sliceError" variant="destructive">
+              <AlertCircle class="h-4 w-4" />
+              <AlertDescription class="text-xs">
+                {{ sliceError }}
+              </AlertDescription>
+            </Alert>
+          </div>
 
-            <!-- 3. Slice Configuration -->
-            <SlicerSettingsSection
-              v-model:selected-machine-id="selectedMachineId"
-              v-model:bed-type="bedType"
-              v-model:layer-height="layerHeight"
-              v-model:infill-density="infillDensity"
-              v-model:wall-loops="wallLoops"
-              v-model:brim-type="brimType"
-              v-model:brim-width="brimWidth"
-              v-model:support-enabled="supportEnabled"
-              v-model:support-type="supportType"
-              v-model:support-filament-slot="supportFilamentSlot"
-              :machines="profiles.machines"
-              :compatible-processes="compatibleProcesses"
-              :slot-assignments="slotAssignments"
-              :selected-process-id="selectedProcessId"
-              :slice-error="sliceError"
-              :slicing="slicing"
-              :can-slice="Boolean(selectedFile) && profiles.available && !slicing"
-              @process-preset-change="onProcessPresetChange"
-              @run-slice="runSlice"
+          <!-- Right: Pre-Slice 3D Build Plate -->
+          <div class="lg:col-span-7">
+            <BuildPlatePreview3d
+              :objects="plateObjects"
+              :selected-object-id="selectedObjectId"
+              @update:selected-object-id="(id) => { selectedObjectId = id }"
+              @update-rotation="updateObjectRotation"
             />
-          </TabsContent>
+          </div>
+        </div>
 
-          <!-- 4. 3D Interactive G-Code Preview & Send to Printer -->
-          <TabsContent value="preview" class="mt-4">
-            <SlicerPreviewSection
-              v-if="activeJob && activeJob.status === 'completed' && slicedGcode"
-              v-model:target-storage="targetStorage"
-              v-model:start-after-upload="startAfterUpload"
-              v-model:use-ams="useAms"
-              v-model:bed-leveling="bedLeveling"
-              v-model:flow-calibration="flowCalibration"
-              :active-job="activeJob"
-              :sliced-gcode="slicedGcode"
-              :formatted-slice-time="formattedSliceTime"
-              :preview-tool-colors="previewToolColors"
-              :preview-legend="previewLegend"
-              :can-auto-start-print="canAutoStartPrint"
-              :can-send-to-printer="canSendToPrinter"
-              :read-only="readOnly"
-              :sending-to-printer="sendingToPrinter"
-              :printer-feedback-error="printerFeedbackError"
-              :printer-feedback-success="printerFeedbackSuccess"
-              @send-to-printer="sendSlicedToPrinter"
-            />
-          </TabsContent>
-        </Tabs>
+        <div class="flex items-center justify-end pt-1">
+          <Button
+            type="button"
+            size="default"
+            class="gap-2"
+            :disabled="plateObjects.length === 0"
+            @click="currentStep = 2"
+          >
+            <span>Weiter zu Material &amp; Einstellungen</span>
+            <ArrowRight class="h-4 w-4" />
+          </Button>
+        </div>
       </div>
-    </DrawerContent>
-  </Drawer>
+
+      <!-- STEP 2: Material & Einstellungen -->
+      <div v-show="currentStep === 2" class="space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="gap-1.5"
+            @click="currentStep = 1"
+          >
+            <ArrowLeft class="h-3.5 w-3.5" />
+            <span>Zurück zur Build Plate</span>
+          </Button>
+          <span class="text-xs text-muted-foreground">
+            {{ totalPlateInstances }} {{ totalPlateInstances === 1 ? 'Objekt' : 'Objekte' }} auf dem Druckbett
+          </span>
+        </div>
+
+        <SlicerFilamentSection
+          :slot-assignments="slotAssignments"
+          :ams-filaments="profiles.amsFilaments"
+          :available-material-families="availableMaterialFamilies"
+          :loading-profiles="loadingProfiles"
+          :get-filtered-filaments-for-slot="getFilteredFilamentsForSlot"
+          :format-filament-option-label="formatFilamentOptionLabel"
+          :format-profile-meta-summary="formatProfileMetaSummary"
+          @refresh="fetchProfiles"
+          @add-slot="addExtraFilamentSlot"
+          @remove-slot="removeFilamentSlot"
+          @ams-change="onSlotAmsChange"
+          @material-change="onSlotMaterialChange"
+          @profile-change="onSlotProfileChange"
+          @color-change="onSlotColorChange"
+        />
+
+        <SlicerSettingsSection
+          v-model:selected-machine-id="selectedMachineId"
+          v-model:bed-type="bedType"
+          v-model:layer-height="layerHeight"
+          v-model:infill-density="infillDensity"
+          v-model:wall-loops="wallLoops"
+          v-model:brim-type="brimType"
+          v-model:brim-width="brimWidth"
+          v-model:support-enabled="supportEnabled"
+          v-model:support-type="supportType"
+          v-model:support-filament-slot="supportFilamentSlot"
+          :machines="profiles.machines"
+          :compatible-processes="compatibleProcesses"
+          :slot-assignments="slotAssignments"
+          :selected-process-id="selectedProcessId"
+          :slice-error="sliceError"
+          :slicing="slicing"
+          :can-slice="plateObjects.length > 0 && profiles.available && !slicing"
+          :expert-mode="slicerMode === 'expert'"
+          @process-preset-change="onProcessPresetChange"
+          @run-slice="runSlice"
+        />
+      </div>
+
+      <!-- STEP 3: 3D-Layer-Preview & Druckstart -->
+      <div v-show="currentStep === 3" class="space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            class="gap-1.5"
+            @click="currentStep = 2"
+          >
+            <ArrowLeft class="h-3.5 w-3.5" />
+            <span>Zurück zu Einstellungen</span>
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            class="gap-1.5 text-xs"
+            @click="currentStep = 1"
+          >
+            <Layers class="h-3.5 w-3.5" />
+            <span>Build Plate bearbeiten</span>
+          </Button>
+        </div>
+
+        <SlicerPreviewSection
+          v-if="activeJob && activeJob.status === 'completed' && slicedGcode"
+          v-model:target-storage="targetStorage"
+          v-model:start-after-upload="startAfterUpload"
+          v-model:use-ams="useAms"
+          v-model:bed-leveling="bedLeveling"
+          v-model:flow-calibration="flowCalibration"
+          :active-job="activeJob"
+          :sliced-gcode="slicedGcode"
+          :formatted-slice-time="formattedSliceTime"
+          :preview-tool-colors="previewToolColors"
+          :preview-legend="previewLegend"
+          :can-auto-start-print="canAutoStartPrint"
+          :can-send-to-printer="canSendToPrinter"
+          :has-ams="hasAms"
+          :read-only="readOnly"
+          :sending-to-printer="sendingToPrinter"
+          :printer-feedback-error="printerFeedbackError"
+          :printer-feedback-success="printerFeedbackSuccess"
+          @send-to-printer="sendSlicedToPrinter"
+        />
+      </div>
+    </CardContent>
+  </Card>
 </template>

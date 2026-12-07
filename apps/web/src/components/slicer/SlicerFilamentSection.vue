@@ -4,16 +4,27 @@ import type {
   MatchedAmsFilament,
   SlotAssignment,
 } from './types'
-import { Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { Check, ChevronsUpDown, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import { computed, useId } from 'vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Combobox,
+  ComboboxAnchor,
+  ComboboxEmpty,
+  ComboboxGroup,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxItemIndicator,
+  ComboboxList,
+  ComboboxTrigger,
+  ComboboxViewport,
+} from '@/components/ui/combobox'
 import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
-  SelectGroup,
   SelectItem,
-  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -46,25 +57,31 @@ const baseId = useId()
 const validAmsFilaments = computed(() =>
   props.amsFilaments.filter(item => Boolean(item.slotId)),
 )
+
+function getSelectedProfileLabel(slot: SlotAssignment): string {
+  const { bambu, other } = props.getFilteredFilamentsForSlot(slot)
+  const found = [
+    ...bambu,
+    ...other,
+  ].find(f => f.id === slot.profileId)
+  return found
+    ? props.formatFilamentOptionLabel(found)
+    : (slot.profileId || 'Filament-Profil wählen...')
+}
 </script>
 
 <template>
-  <section class="space-y-2.5">
+  <section class="space-y-3">
     <div class="flex items-center justify-between gap-2">
-      <div>
-        <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          2. Filaments (AMS 2 Pro &amp; Bambu Studio Profiles)
-        </h3>
-        <p class="text-[11px] text-muted-foreground">
-          Matched automatically from loaded AMS 2 Pro spools — override or add slots for multi-material prints.
-        </p>
-      </div>
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+        Filamente (AMS 2 Pro &amp; Profile)
+      </h3>
       <div class="flex shrink-0 items-center gap-1.5">
         <Button
           size="icon-sm"
           variant="ghost"
           :disabled="loadingProfiles"
-          title="Refresh AMS filaments & profiles"
+          title="AMS-Filamente & Profile aktualisieren"
           aria-label="Refresh AMS filaments and profiles"
           @click="emit('refresh')"
         >
@@ -78,23 +95,23 @@ const validAmsFilaments = computed(() =>
           @click="emit('addSlot')"
         >
           <Plus class="h-3.5 w-3.5" />
-          <span>Add Slot</span>
+          <span>Slot hinzufügen</span>
         </Button>
       </div>
     </div>
 
-    <div class="space-y-2">
+    <div class="space-y-3">
       <div
         v-for="slot in slotAssignments"
         :key="slot.slotIndex"
-        class="space-y-2.5 rounded-xl border border-border bg-card/60 p-3"
+        class="space-y-3 rounded-xl border border-border bg-card/60 p-3.5"
       >
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <label
               class="relative flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-border ring-1 ring-white/15 focus-within:ring-2 focus-within:ring-ring"
               :style="{ backgroundColor: slot.colorHex }"
-              title="Pick filament preview color"
+              title="Vorschaufarbe wählen"
             >
               <input
                 :value="slot.colorHex"
@@ -125,45 +142,69 @@ const validAmsFilaments = computed(() =>
           </Button>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
-          <div class="space-y-1 sm:col-span-5">
-            <Label
-              :for="`${baseId}-ams-${slot.slotIndex}`"
-              class="text-[11px] font-normal text-muted-foreground"
+        <!-- Visual AMS Spool Cards -->
+        <div
+          v-if="validAmsFilaments.length > 0"
+          class="space-y-1.5"
+        >
+          <Label class="text-[11px] font-normal text-muted-foreground">
+            AMS 2 Pro Spulen
+          </Label>
+          <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5">
+            <button
+              v-for="amsItem in validAmsFilaments"
+              :key="amsItem.slotId"
+              type="button"
+              class="flex items-center gap-2 rounded-lg border px-2.5 py-2 text-left transition"
+              :class="slot.amsSlotId === amsItem.slotId
+                ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                : 'border-border bg-background/50 hover:border-muted-foreground/50'"
+              @click="emit('amsChange', slot, amsItem.slotId)"
             >
-              AMS 2 Pro Spool
-            </Label>
-            <Select
-              :model-value="slot.amsSlotId || undefined"
-              @update:model-value="(val) => { if (typeof val === 'string') emit('amsChange', slot, val) }"
-            >
-              <SelectTrigger
-                :id="`${baseId}-ams-${slot.slotIndex}`"
-                class="w-full text-xs"
-              >
-                <SelectValue placeholder="Select AMS spool" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem
-                  v-for="amsItem in validAmsFilaments"
-                  :key="amsItem.slotId"
-                  :value="amsItem.slotId"
-                >
-                  {{ amsItem.label }}{{ amsItem.remain !== undefined ? ` (${amsItem.remain}%)` : '' }}
-                </SelectItem>
-                <SelectItem value="custom">
-                  Custom / Manual Filament
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+              <span
+                class="h-3.5 w-3.5 shrink-0 rounded-full border border-white/20"
+                :style="{ backgroundColor: amsItem.colorHex }"
+              />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[11px] font-semibold text-foreground">
+                    {{ amsItem.slotCode }}
+                  </span>
+                  <Badge
+                    v-if="amsItem.remain !== undefined"
+                    variant="secondary"
+                    class="h-4 px-1 text-[9px] tabular-nums"
+                  >
+                    {{ amsItem.remain }}%
+                  </Badge>
+                </div>
+                <p class="truncate text-[10px] text-muted-foreground">
+                  {{ amsItem.traySubBrands || amsItem.trayType }}
+                </p>
+              </div>
+            </button>
 
-          <div class="space-y-1 sm:col-span-2">
+            <button
+              type="button"
+              class="flex items-center justify-center rounded-lg border px-2.5 py-2 text-[11px] font-medium transition"
+              :class="slot.amsSlotId === 'custom'
+                ? 'border-primary bg-primary/10 text-primary ring-1 ring-primary/40'
+                : 'border-dashed border-border bg-background/30 text-muted-foreground hover:border-muted-foreground/50 hover:text-foreground'"
+              @click="emit('amsChange', slot, 'custom')"
+            >
+              Manuell
+            </button>
+          </div>
+        </div>
+
+        <!-- Material Family Filter & Searchable Filament Profile Combobox -->
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
+          <div class="space-y-1 sm:col-span-4">
             <Label
               :for="`${baseId}-material-${slot.slotIndex}`"
               class="text-[11px] font-normal text-muted-foreground"
             >
-              Material
+              Material-Familie
             </Label>
             <Select
               :model-value="slot.materialFamily || undefined"
@@ -187,46 +228,67 @@ const validAmsFilaments = computed(() =>
             </Select>
           </div>
 
-          <div class="space-y-1 sm:col-span-5">
+          <div class="space-y-1 sm:col-span-8">
             <Label
               :for="`${baseId}-profile-${slot.slotIndex}`"
               class="text-[11px] font-normal text-muted-foreground"
             >
-              Bambu Studio Profile
+              Bambu Studio Filament-Profil
             </Label>
-            <Select
-              :model-value="slot.profileId || undefined"
+            <Combobox
+              :model-value="slot.profileId"
+              by="id"
               @update:model-value="(val) => { if (typeof val === 'string') emit('profileChange', slot, val) }"
             >
-              <SelectTrigger
-                :id="`${baseId}-profile-${slot.slotIndex}`"
-                class="w-full text-xs"
-              >
-                <SelectValue placeholder="Select filament profile" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup v-if="getFilteredFilamentsForSlot(slot).bambu.length > 0">
-                  <SelectLabel>Bambu Lab</SelectLabel>
-                  <SelectItem
-                    v-for="fil in getFilteredFilamentsForSlot(slot).bambu"
-                    :key="fil.id"
-                    :value="fil.id"
+              <ComboboxAnchor as-child>
+                <ComboboxTrigger
+                  :id="`${baseId}-profile-${slot.slotIndex}`"
+                  class="flex h-9 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-left text-xs shadow-xs transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <span class="truncate">{{ getSelectedProfileLabel(slot) }}</span>
+                  <ChevronsUpDown class="h-3.5 w-3.5 shrink-0 opacity-50" />
+                </ComboboxTrigger>
+              </ComboboxAnchor>
+
+              <ComboboxList class="w-[var(--reka-combobox-trigger-width)] min-w-64">
+                <ComboboxInput placeholder="Filament-Profil suchen..." />
+                <ComboboxEmpty>Kein Profil gefunden.</ComboboxEmpty>
+                <ComboboxViewport class="max-h-60">
+                  <ComboboxGroup
+                    v-if="getFilteredFilamentsForSlot(slot).bambu.length > 0"
+                    heading="Bambu Lab"
                   >
-                    {{ formatFilamentOptionLabel(fil) }}
-                  </SelectItem>
-                </SelectGroup>
-                <SelectGroup v-if="getFilteredFilamentsForSlot(slot).other.length > 0">
-                  <SelectLabel>Generic / Third-Party</SelectLabel>
-                  <SelectItem
-                    v-for="fil in getFilteredFilamentsForSlot(slot).other"
-                    :key="fil.id"
-                    :value="fil.id"
+                    <ComboboxItem
+                      v-for="fil in getFilteredFilamentsForSlot(slot).bambu"
+                      :key="fil.id"
+                      :value="fil.id"
+                      class="text-xs"
+                    >
+                      <span class="truncate">{{ formatFilamentOptionLabel(fil) }}</span>
+                      <ComboboxItemIndicator class="ml-auto">
+                        <Check class="h-3.5 w-3.5" />
+                      </ComboboxItemIndicator>
+                    </ComboboxItem>
+                  </ComboboxGroup>
+                  <ComboboxGroup
+                    v-if="getFilteredFilamentsForSlot(slot).other.length > 0"
+                    heading="Generic / Drittanbieter"
                   >
-                    {{ formatFilamentOptionLabel(fil) }}
-                  </SelectItem>
-                </SelectGroup>
-              </SelectContent>
-            </Select>
+                    <ComboboxItem
+                      v-for="fil in getFilteredFilamentsForSlot(slot).other"
+                      :key="fil.id"
+                      :value="fil.id"
+                      class="text-xs"
+                    >
+                      <span class="truncate">{{ formatFilamentOptionLabel(fil) }}</span>
+                      <ComboboxItemIndicator class="ml-auto">
+                        <Check class="h-3.5 w-3.5" />
+                      </ComboboxItemIndicator>
+                    </ComboboxItem>
+                  </ComboboxGroup>
+                </ComboboxViewport>
+              </ComboboxList>
+            </Combobox>
           </div>
         </div>
 

@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import type { WebSocket } from 'ws'
 import type { AppEnv } from './env.js'
-import type { PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
+import type { DownloadPrintFileOptions, PrinterFile, StreamTimelapseOptions, UploadPrintFileOptions } from './ftps.js'
 import type { FanTarget, GcodeState, JogAxis, PrinterState, SpeedLevel, StartPrintOptions, TemperatureTarget } from './mqtt.js'
 import type { SlicerLike } from './slicer.js'
 import { Buffer } from 'node:buffer'
@@ -24,6 +24,7 @@ import { MockBambuBridge, MockStorageClient } from './mock.js'
 import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
 import { HttpSlicerClient, matchPrinterFilamentsToProfiles, MockSlicerClient } from './slicer.js'
 import { PrinterStorageClient } from './storage.js'
+import { extractThreeMfThumbnail, MOCK_THUMBNAIL_PNG, ThumbnailCache } from './thumbnail.js'
 import { BambuTunnelClient } from './tunnel.js'
 
 export interface BridgeLike {
@@ -53,6 +54,7 @@ export interface FtpsLike {
   listTimelapses: (directory?: string) => Promise<PrinterFile[]>
   streamTimelapse: (filename: string, options?: StreamTimelapseOptions) => Promise<Readable>
   uploadPrintFile?: (options: UploadPrintFileOptions) => Promise<PrinterFile>
+  downloadPrintFile?: (filePath: string, options?: DownloadPrintFileOptions) => Promise<Buffer>
 }
 
 export type StorageLike = FtpsLike
@@ -269,6 +271,15 @@ const uploadFileQuerySchema = z.object({
   storage: storageSourceSchema.default('usb'),
 })
 
+const thumbnailQuerySchema = z.object({
+  path: z.string().min(1).max(512),
+  storage: storageSourceSchema.optional(),
+})
+
+const timelapseThumbnailQuerySchema = z.object({
+  storage: storageSourceSchema.optional(),
+})
+
 const VALID_SLICE_MODEL_EXT = /\.(?:stl|3mf|obj|step|stp)$/i
 const VALID_HEX_COLOR_RE = /^#?[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
 const VALID_SLICER_JOB_ID_RE = /^[a-f0-9-]+$/i
@@ -305,6 +316,14 @@ const sliceOverridesSchema = z.object({
   supportInterfaceFilamentSlot: z.number().int().min(0).max(16).optional(),
 })
 
+const plateObjectSchema = z.object({
+  fileIndex: z.number().int().min(0).max(100),
+  copies: z.number().int().min(1).max(50).default(1),
+  rotationX: z.number().min(-360).max(360).default(0),
+  rotationY: z.number().min(-360).max(360).default(0),
+  rotationZ: z.number().min(-360).max(360).default(0),
+})
+
 const sliceJobConfigSchema = z.object({
   filename: z.string().min(1).max(255).refine(
     value => VALID_SLICE_MODEL_EXT.test(value),
@@ -320,6 +339,7 @@ const sliceJobConfigSchema = z.object({
     amsSlotIndex: z.number().int().min(-1).max(15).optional(),
   })).min(1).max(16),
   overrides: sliceOverridesSchema.default({}),
+  plateObjects: z.array(plateObjectSchema).max(100).optional(),
 })
 
 const slicerUploadPrintBodySchema = z.object({
@@ -386,6 +406,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const fetchImpl = options.fetchImpl ?? fetch
   const readOnly = options.readOnly ?? false
   const mock = options.mock ?? false
+  const thumbnailCache = new ThumbnailCache(50)
   const slicerClient: SlicerLike | null = options.slicer
     ?? (options.slicerUrl
       ? new HttpSlicerClient({ baseUrl: options.slicerUrl, fetchImpl })
@@ -648,8 +669,66 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
   })
 
+  app.get('/api/printer/files/thumbnail', async (request, reply) => {
+    const parsedQuery = thumbnailQuerySchema.safeParse(request.query)
+    if (!parsedQuery.success)
+      return reply.code(400).send({ error: 'Invalid print file path or storage target' })
+
+    const normalizedPath = normalizePrintFilePath(parsedQuery.data.path)
+    if (!normalizedPath)
+      return reply.code(400).send({ error: 'Invalid print file path or storage target' })
+
+    if (!normalizedPath.toLowerCase().endsWith('.3mf'))
+      return reply.code(404).send({ error: 'Thumbnail not available for .gcode files' })
+
+    const storage = parsedQuery.data.storage
+    const cacheKey = `${storage ?? 'default'}:${normalizedPath}`
+    const cached = thumbnailCache.get(cacheKey)
+    if (cached) {
+      reply.header('content-type', 'image/png')
+      reply.header('cache-control', 'private, max-age=300')
+      return reply.send(cached)
+    }
+
+    let thumbnail: Buffer | null = null
+    if (storageClient.downloadPrintFile) {
+      let archiveBytes: Buffer
+      try {
+        archiveBytes = await storageClient.downloadPrintFile(normalizedPath, {
+          ...(storage !== undefined
+            ? { storage }
+            : {}),
+        })
+      }
+      catch (err) {
+        if (isFtpNotFoundError(err))
+          return reply.code(404).send({ error: 'Print file not found' })
+        app.log.warn({ err, path: normalizedPath, storage }, 'Failed to download print file for thumbnail')
+        return reply.code(502).send({ error: 'Failed to read print file from printer storage' })
+      }
+      thumbnail = extractThreeMfThumbnail(archiveBytes)
+    }
+    else if (mock) {
+      thumbnail = MOCK_THUMBNAIL_PNG
+    }
+    else {
+      return reply.code(501).send({ error: 'Print file download is not supported by storage backend' })
+    }
+
+    if (!thumbnail)
+      return reply.code(404).send({ error: 'Thumbnail not found in 3mf archive' })
+
+    thumbnailCache.set(cacheKey, thumbnail)
+    reply.header('content-type', 'image/png')
+    reply.header('cache-control', 'private, max-age=300')
+    return reply.send(thumbnail)
+  })
+
   await app.register(async (uploadScope) => {
     uploadScope.addContentTypeParser('application/octet-stream', (_request, payload, done) => {
+      done(null, payload)
+    })
+    uploadScope.addContentTypeParser('multipart/form-data', (_request, payload, done) => {
       done(null, payload)
     })
 
@@ -838,6 +917,157 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
         if (err instanceof UploadTooLargeError)
           return reply.code(413).send({ error: err.message })
         app.log.warn({ err }, 'Failed to submit slice job')
+        const message = err instanceof Error
+          ? err.message
+          : 'Failed to submit slice job'
+        return reply.code(502).send({ error: message })
+      }
+      finally {
+        if (tempDir)
+          await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })
+
+    uploadScope.post('/api/slicer/slice', async (request, reply) => {
+      if (!slicerClient) {
+        if (request.body instanceof Readable && !request.body.destroyed)
+          request.body.destroy()
+        return reply.code(503).send({ error: 'Slicer service is not configured' })
+      }
+
+      if (!(request.body instanceof Readable))
+        return reply.code(415).send({ error: 'Content-Type must be multipart/form-data or application/octet-stream' })
+
+      const contentType = String(request.headers['content-type'] ?? '')
+      const controller = new AbortController()
+      let tempDir: string | null = null
+      try {
+        const saved = await saveUploadStreamToTempFile(request.body, maxUploadBytes, controller.signal)
+        tempDir = saved.tempDir
+        if (saved.size === 0)
+          return reply.code(400).send({ error: 'Uploaded payload is empty' })
+        const rawBuffer = await readFile(saved.filePath)
+
+        if (contentType.startsWith('multipart/form-data')) {
+          let formData: FormData
+          try {
+            formData = await new Response(new Uint8Array(rawBuffer), {
+              headers: { 'content-type': contentType },
+            }).formData()
+          }
+          catch {
+            return reply.code(400).send({ error: 'Invalid multipart/form-data payload' })
+          }
+
+          const rawEntries = [
+            ...formData.getAll('files'),
+            ...formData.getAll('file'),
+          ]
+          const uploadedFiles: Array<{ filename: string, buffer: Uint8Array }> = []
+          for (const entry of rawEntries) {
+            if (typeof entry === 'string')
+              continue
+            const name = entry.name || 'model.stl'
+            if (!VALID_SLICE_MODEL_EXT.test(name))
+              return reply.code(400).send({ error: `Unsupported model file extension: ${name}` })
+            const ab = await entry.arrayBuffer()
+            if (ab.byteLength === 0)
+              return reply.code(400).send({ error: `Uploaded model file is empty: ${name}` })
+            uploadedFiles.push({
+              filename: name,
+              buffer: new Uint8Array(ab),
+            })
+          }
+
+          if (uploadedFiles.length === 0)
+            return reply.code(400).send({ error: 'At least one model file (file or files) is required' })
+
+          const rawConfig = formData.get('config') ?? request.headers['x-slice-config']
+          const configText = typeof rawConfig === 'string'
+            ? rawConfig
+            : Array.isArray(rawConfig)
+              ? rawConfig[0]
+              : undefined
+
+          let baseConfig: Record<string, unknown> = {}
+          if (configText) {
+            try {
+              const parsed = JSON.parse(configText) as unknown
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
+                baseConfig = parsed as Record<string, unknown>
+              else
+                return reply.code(400).send({ error: 'Invalid slice config JSON' })
+            }
+            catch {
+              return reply.code(400).send({ error: 'Invalid slice config JSON' })
+            }
+          }
+
+          const rawPlateObjects = formData.get('plateObjects')
+          if (typeof rawPlateObjects === 'string' && rawPlateObjects.trim().length > 0) {
+            try {
+              baseConfig.plateObjects = JSON.parse(rawPlateObjects) as unknown
+            }
+            catch {
+              return reply.code(400).send({ error: 'Invalid plateObjects JSON' })
+            }
+          }
+
+          if (!baseConfig.filename)
+            baseConfig.filename = uploadedFiles[0]!.filename
+          if (!baseConfig.filaments) {
+            baseConfig.filaments = [
+              { profileId: 'Bambu PLA Basic @BBL P2S' },
+            ]
+          }
+
+          const parsedConfig = sliceJobConfigSchema.safeParse(baseConfig)
+          if (!parsedConfig.success)
+            return reply.code(400).send({ error: 'Invalid slice configuration' })
+
+          if (parsedConfig.data.plateObjects) {
+            for (const obj of parsedConfig.data.plateObjects) {
+              if (obj.fileIndex < 0 || obj.fileIndex >= uploadedFiles.length) {
+                return reply.code(400).send({
+                  error: `plateObjects fileIndex ${obj.fileIndex} out of range`,
+                })
+              }
+            }
+          }
+
+          const job = slicerClient.createMultiJob
+            ? await slicerClient.createMultiJob(parsedConfig.data, uploadedFiles, controller.signal)
+            : await slicerClient.createJob(parsedConfig.data, uploadedFiles[0]!.buffer, controller.signal)
+          return reply.code(202).send(job)
+        }
+
+        // Backwards-compatible application/octet-stream
+        const rawHeader = request.headers['x-slice-config']
+        const configText = Array.isArray(rawHeader)
+          ? rawHeader[0]
+          : rawHeader
+        if (!configText)
+          return reply.code(400).send({ error: 'Missing x-slice-config header' })
+
+        let parsedConfigJson: unknown
+        try {
+          parsedConfigJson = JSON.parse(configText)
+        }
+        catch {
+          return reply.code(400).send({ error: 'Invalid x-slice-config JSON' })
+        }
+
+        const parsedConfig = sliceJobConfigSchema.safeParse(parsedConfigJson)
+        if (!parsedConfig.success)
+          return reply.code(400).send({ error: 'Invalid slice configuration' })
+
+        const job = await slicerClient.createJob(parsedConfig.data, rawBuffer, controller.signal)
+        return reply.code(202).send(job)
+      }
+      catch (err) {
+        if (err instanceof UploadTooLargeError)
+          return reply.code(413).send({ error: err.message })
+        app.log.warn({ err }, 'Failed to submit multi-object slice job')
         const message = err instanceof Error
           ? err.message
           : 'Failed to submit slice job'
@@ -1115,6 +1345,25 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     reply.header('content-disposition', `${disposition}; filename="${name}"`)
     reply.header('cache-control', 'private, max-age=300')
     return reply.send(stream)
+  })
+
+  app.get('/api/timelapses/:name/thumbnail', async (request, reply) => {
+    const params = request.params as { name?: string }
+    const parsedQuery = timelapseThumbnailQuerySchema.safeParse(request.query)
+    if (!parsedQuery.success)
+      return reply.code(400).send({ error: 'Invalid timelapse query parameters' })
+
+    const name = params.name ?? ''
+    const rawPathWithoutQuery = request.url.split('?')[0] ?? ''
+    const rawNameSegment = rawPathWithoutQuery
+      .slice('/api/timelapses/'.length)
+      .replace(/\/thumbnail$/, '')
+    const hasEncodedTraversal = /%(?:2e|2f|5c|00)/i.test(rawNameSegment)
+
+    if (hasEncodedTraversal || !isValidTimelapseFilename(name))
+      return reply.code(400).send({ error: 'Invalid timelapse filename' })
+
+    return reply.code(404).send({ error: 'Timelapse thumbnail not found' })
   })
 
   app.get('/api/camera/stream.mp4', async (_request, reply) => {

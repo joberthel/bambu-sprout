@@ -92,6 +92,19 @@ export interface SliceFilamentInput {
   amsSlotIndex?: number
 }
 
+export interface PlateObjectInput {
+  fileIndex: number
+  copies: number
+  rotationX: number
+  rotationY: number
+  rotationZ: number
+}
+
+export interface SliceFileInput {
+  filename: string
+  buffer: Uint8Array
+}
+
 export interface SliceJobRequest {
   filename: string
   machineId?: string
@@ -100,6 +113,7 @@ export interface SliceJobRequest {
   plateNumber?: number
   filaments: SliceFilamentInput[]
   overrides: SliceOverrides
+  plateObjects?: PlateObjectInput[]
 }
 
 export interface SlicedFilamentUsage {
@@ -146,6 +160,7 @@ export interface SlicerLike {
   }>
   inspectModel: (filename: string, buffer: Uint8Array, signal?: AbortSignal) => Promise<ModelInspectionResult>
   createJob: (config: SliceJobRequest, modelBuffer: Uint8Array, signal?: AbortSignal) => Promise<SliceJobView>
+  createMultiJob?: (config: SliceJobRequest, files: SliceFileInput[], signal?: AbortSignal) => Promise<SliceJobView>
   getJob: (id: string, signal?: AbortSignal) => Promise<SliceJobView | null>
   getJobGcode: (id: string, signal?: AbortSignal) => Promise<string | null>
   getJobThumbnail: (id: string, signal?: AbortSignal) => Promise<Buffer | null>
@@ -437,6 +452,29 @@ export class HttpSlicerClient implements SlicerLike {
         'x-slice-config': JSON.stringify(config),
       },
       body: Buffer.from(modelBuffer),
+      signal,
+    })
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null) as { error?: string } | null
+      throw new Error(payload?.error || `Slicer job creation failed (${res.status})`)
+    }
+    return await res.json() as SliceJobView
+  }
+
+  async createMultiJob(config: SliceJobRequest, files: SliceFileInput[], signal?: AbortSignal): Promise<SliceJobView> {
+    const formData = new FormData()
+    for (const file of files) {
+      formData.append('files', new Blob([
+        Buffer.from(file.buffer),
+      ]), file.filename)
+    }
+    formData.append('config', JSON.stringify(config))
+    if (config.plateObjects)
+      formData.append('plateObjects', JSON.stringify(config.plateObjects))
+
+    const res = await this.fetchImpl(`${this.baseUrl}/slice`, {
+      method: 'POST',
+      body: formData,
       signal,
     })
     if (!res.ok) {
@@ -779,10 +817,13 @@ function buildMockGcodeAndSummary(config: SliceJobRequest): {
 
   lines.push('M400')
   const gcode = lines.join('\n')
-  const totalMeters = Math.max(0.8, Math.round((eAccum / 1000) * 100) / 100)
+  const totalInstances = config.plateObjects && config.plateObjects.length > 0
+    ? config.plateObjects.reduce((sum, obj) => sum + Math.max(1, obj.copies), 0)
+    : 1
+  const totalMeters = Math.max(0.8, Math.round((eAccum / 1000) * totalInstances * 100) / 100)
   const totalGrams = Math.round(totalMeters * 2.98 * 100) / 100
   const estimatedSeconds = Math.round(
-    layerCount * (18 + wallLoops * 4 + infillDensity * 0.25 + (supportEnabled ? 8 : 0)),
+    layerCount * totalInstances * (18 + wallLoops * 4 + infillDensity * 0.25 + (supportEnabled ? 8 : 0)),
   )
 
   const filaments: SlicedFilamentUsage[] = config.filaments.map((fil, index) => {
@@ -877,6 +918,14 @@ export class MockSlicerClient implements SlicerLike {
         objects: [filename],
       }
     }
+  }
+
+  async createMultiJob(config: SliceJobRequest, files: SliceFileInput[]): Promise<SliceJobView> {
+    const primaryFilename = config.filename || files[0]?.filename || 'model.stl'
+    return this.createJob({
+      ...config,
+      filename: primaryFilename,
+    })
   }
 
   async createJob(config: SliceJobRequest): Promise<SliceJobView> {

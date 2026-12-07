@@ -17,9 +17,24 @@ import {
 
 export type SliceJobStatus = 'queued' | 'slicing' | 'completed' | 'failed'
 
+export interface PlateObjectInput {
+  fileIndex: number
+  copies: number
+  rotationX: number
+  rotationY: number
+  rotationZ: number
+}
+
+export interface SliceJobFileInput {
+  filename: string
+  modelBuffer: Uint8Array
+}
+
 export interface SliceJobInput {
   filename: string
   modelBuffer: Uint8Array
+  files?: SliceJobFileInput[]
+  plateObjects?: PlateObjectInput[]
   machineId?: string
   processId?: string
   nozzleDiameter?: string
@@ -65,6 +80,9 @@ export interface SliceJobPublicView {
 export interface SlicerExecArgs {
   workDir: string
   inputPath: string
+  inputPaths: string[]
+  arrange: boolean
+  plateObjects?: PlateObjectInput[]
   outputPath: string
   machinePath: string
   processPath: string
@@ -136,6 +154,10 @@ export function createCliSlicerExecutor(): SlicerExecutor {
     const binary = resolveBambuStudioBinary()
     const useXvfb = process.env.BAMBU_USE_XVFB !== 'false'
 
+    const inputArgs = args.inputPaths.length > 0
+      ? args.inputPaths
+      : [args.inputPath]
+
     const cliArgs = [
       '--load-settings',
       `${args.machinePath};${args.processPath}`,
@@ -145,13 +167,16 @@ export function createCliSlicerExecutor(): SlicerExecutor {
             args.filamentPaths.join(';'),
           ]
         : []),
+      ...(args.arrange || inputArgs.length > 1
+        ? ['--arrange', '1']
+        : []),
       '--slice',
       '0',
       '--outputdir',
       path.dirname(args.outputPath),
       '--export-3mf',
       path.basename(args.outputPath),
-      args.inputPath,
+      ...inputArgs,
     ]
 
     const xdgRuntimeDir = path.join(args.workDir, '.xdg-runtime')
@@ -264,14 +289,43 @@ export class SliceJobManager {
 
     const id = randomUUID()
     const workDir = await mkdtemp(path.join(os.tmpdir(), 'bambu-sprout-slice-'))
-    const safeInputName = sanitizeModelPart(path.basename(input.filename)) || 'model.stl'
-    const inputPath = path.join(workDir, safeInputName)
+    const sourceFiles: SliceJobFileInput[] = input.files && input.files.length > 0
+      ? input.files
+      : [
+          { filename: input.filename, modelBuffer: input.modelBuffer },
+        ]
+
+    const writtenPaths: string[] = []
+    for (let index = 0; index < sourceFiles.length; index += 1) {
+      const sourceFile = sourceFiles[index]!
+      const safeName = sanitizeModelPart(path.basename(sourceFile.filename)) || `model_${index}.stl`
+      const diskName = sourceFiles.length > 1
+        ? `${index}_${safeName}`
+        : safeName
+      const filePath = path.join(workDir, diskName)
+      await writeFile(filePath, sourceFile.modelBuffer)
+      writtenPaths.push(filePath)
+    }
+
+    const inputPaths: string[] = []
+    if (input.plateObjects && input.plateObjects.length > 0) {
+      for (const obj of input.plateObjects) {
+        const targetPath = writtenPaths[obj.fileIndex]
+        if (!targetPath)
+          continue
+        const copies = Math.max(1, Math.min(50, Math.round(obj.copies || 1)))
+        for (let copy = 0; copy < copies; copy += 1)
+          inputPaths.push(targetPath)
+      }
+    }
+    if (inputPaths.length === 0)
+      inputPaths.push(...writtenPaths)
+
+    const inputPath = inputPaths[0]!
     const outputFilename = buildOutputGcode3mfFilename(input.filename)
     const outputDir = path.join(workDir, 'out')
     const outputPath = path.join(outputDir, outputFilename)
     const plateNumber = input.plateNumber ?? 1
-
-    await writeFile(inputPath, input.modelBuffer)
 
     const job: SliceJobRecord = {
       id,
@@ -320,6 +374,9 @@ export class SliceJobManager {
         await this.executor({
           workDir,
           inputPath,
+          inputPaths,
+          arrange: inputPaths.length > 1 || Boolean(input.plateObjects && input.plateObjects.length > 0),
+          plateObjects: input.plateObjects,
           outputPath,
           machinePath: configPaths.machinePath,
           processPath: configPaths.processPath,

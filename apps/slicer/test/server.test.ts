@@ -91,4 +91,123 @@ describe('slicer server', () => {
 
     await app.close()
   })
+
+  it('supports /slice with single file (backwards-compatible) and multiple files with plateObjects copies & rotation', async () => {
+    const sliced3mf = zipSync({
+      'Metadata/slice_info.config': strToU8(`
+        <config>
+          <plate>
+            <metadata key="index" value="1" />
+            <metadata key="prediction" value="900" />
+            <metadata key="weight" value="14.2" />
+            <filament id="1" type="PLA" color="#00AE42" used_m="4.7" used_g="14.2" />
+          </plate>
+        </config>
+      `),
+      'Metadata/plate_1.gcode': strToU8('; total layer number: 2\n; LAYER_CHANGE\nG1 X10 Y10 E1\n'),
+    })
+
+    const capturedRuns: Array<{ inputPaths: string[], arrange: boolean, plateObjects?: unknown }> = []
+    const { app } = await buildSlicerServer({
+      executor: async (args) => {
+        capturedRuns.push({
+          inputPaths: args.inputPaths,
+          arrange: args.arrange,
+          plateObjects: args.plateObjects,
+        })
+        await writeFile(args.outputPath, sliced3mf)
+      },
+    })
+
+    // 1. Single `file` backwards-compatible multipart upload
+    const singleForm = new FormData()
+    singleForm.append('file', new Blob(['solid single\nendsolid single\n']), 'single.stl')
+    const singleReq = new Request('http://localhost/slice', { method: 'POST', body: singleForm })
+    const singleBody = Buffer.from(await singleReq.arrayBuffer())
+    const singleRes = await app.inject({
+      method: 'POST',
+      url: '/slice',
+      headers: {
+        'content-type': singleReq.headers.get('content-type')!,
+      },
+      payload: singleBody,
+    })
+    expect(singleRes.statusCode).toBe(202)
+    const singleJob = singleRes.json()
+    expect(singleJob.outputFilename).toBe('single.gcode.3mf')
+
+    // 2. Multi-file upload with plateObjects (copies > 1 & rotation)
+    const multiForm = new FormData()
+    multiForm.append('files', new Blob(['solid partA\nendsolid partA\n']), 'partA.stl')
+    multiForm.append('files', new Blob(['solid partB\nendsolid partB\n']), 'partB.obj')
+    multiForm.append('config', JSON.stringify({
+      filename: 'partA.stl',
+      filaments: [
+        { profileId: 'Bambu PLA Basic @BBL P2S', colorHex: '#00AE42' },
+      ],
+      overrides: { layerHeight: 0.2 },
+    }))
+    multiForm.append('plateObjects', JSON.stringify([
+      {
+        fileIndex: 0,
+        copies: 2,
+        rotationX: 0,
+        rotationY: 0,
+        rotationZ: 90,
+      },
+      {
+        fileIndex: 1,
+        copies: 1,
+        rotationX: 180,
+        rotationY: 0,
+        rotationZ: 45,
+      },
+    ]))
+
+    const multiReq = new Request('http://localhost/slice', { method: 'POST', body: multiForm })
+    const multiBody = Buffer.from(await multiReq.arrayBuffer())
+    const multiRes = await app.inject({
+      method: 'POST',
+      url: '/slice',
+      headers: {
+        'content-type': multiReq.headers.get('content-type')!,
+      },
+      payload: multiBody,
+    })
+    expect(multiRes.statusCode).toBe(202)
+    const multiJob = multiRes.json()
+
+    let status = multiJob
+    for (let i = 0; i < 30 && (status.status === 'queued' || status.status === 'slicing'); i += 1) {
+      await new Promise(resolve => setTimeout(resolve, 15))
+      const poll = await app.inject({ method: 'GET', url: `/jobs/${multiJob.id}` })
+      status = poll.json()
+    }
+    expect(status.status).toBe('completed')
+    expect(capturedRuns.length).toBe(2)
+    const multiRun = capturedRuns[1]!
+    expect(multiRun.arrange).toBe(true)
+    expect(multiRun.inputPaths).toHaveLength(3)
+    expect(multiRun.inputPaths[0]).toContain('partA.stl')
+    expect(multiRun.inputPaths[1]).toContain('partA.stl')
+    expect(multiRun.inputPaths[2]).toContain('partB.obj')
+    expect(multiRun.plateObjects).toEqual([
+      {
+        fileIndex: 0,
+        copies: 2,
+        rotationX: 0,
+        rotationY: 0,
+        rotationZ: 90,
+      },
+      {
+        fileIndex: 1,
+        copies: 1,
+        rotationX: 180,
+        rotationY: 0,
+        rotationZ: 45,
+      },
+    ])
+
+    await app.close()
+  })
 })
