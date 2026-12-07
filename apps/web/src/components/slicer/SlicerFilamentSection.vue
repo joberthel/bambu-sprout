@@ -6,6 +6,7 @@ import type {
 } from './types'
 import { Check, ChevronsUpDown, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import { computed, useId } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -52,6 +53,7 @@ const emit = defineEmits<{
   colorChange: [slot: SlotAssignment, colorHex: string]
 }>()
 
+const { t } = useI18n()
 const baseId = useId()
 
 const validAmsFilaments = computed(() =>
@@ -66,7 +68,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
   ].find(f => f.id === slot.profileId)
   return found
     ? props.formatFilamentOptionLabel(found)
-    : (slot.profileId || 'Filament-Profil wählen...')
+    : (slot.profileId || t('slicer.filament.profilePlaceholder'))
 }
 </script>
 
@@ -74,15 +76,15 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
   <section class="space-y-3">
     <div class="flex items-center justify-between gap-2">
       <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-        Filamente (AMS 2 Pro &amp; Profile)
+        {{ t('slicer.filament.heading') }}
       </h3>
       <div class="flex shrink-0 items-center gap-1.5">
         <Button
           size="icon-sm"
           variant="ghost"
           :disabled="loadingProfiles"
-          title="AMS-Filamente & Profile aktualisieren"
-          aria-label="Refresh AMS filaments and profiles"
+          :title="t('slicer.filament.refreshTitle')"
+          :aria-label="t('slicer.filament.refreshAria')"
           @click="emit('refresh')"
         >
           <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': loadingProfiles }" />
@@ -95,7 +97,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
           @click="emit('addSlot')"
         >
           <Plus class="h-3.5 w-3.5" />
-          <span>Slot hinzufügen</span>
+          <span>{{ t('slicer.filament.addSlot') }}</span>
         </Button>
       </div>
     </div>
@@ -111,12 +113,12 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
             <label
               class="relative flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full border border-border ring-1 ring-white/15 focus-within:ring-2 focus-within:ring-ring"
               :style="{ backgroundColor: slot.colorHex }"
-              title="Vorschaufarbe wählen"
+              :title="t('slicer.filament.pickColorTitle')"
             >
               <input
                 :value="slot.colorHex"
                 type="color"
-                :aria-label="`Color for ${slot.label}`"
+                :aria-label="t('slicer.filament.colorInputAria', { label: slot.label })"
                 class="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                 @input="emit('colorChange', slot, ($event.target as HTMLInputElement).value)"
               >
@@ -134,7 +136,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
             type="button"
             variant="ghost"
             size="icon-xs"
-            aria-label="Remove filament slot"
+            :aria-label="t('slicer.filament.removeSlotAria')"
             class="text-muted-foreground hover:text-destructive"
             @click="emit('removeSlot', slot.slotIndex)"
           >
@@ -148,7 +150,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
           class="space-y-1.5"
         >
           <Label class="text-[11px] font-normal text-muted-foreground">
-            AMS 2 Pro Spulen
+            {{ t('slicer.filament.amsSpoolsLabel') }}
           </Label>
           <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-5">
             <button
@@ -192,7 +194,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
                 : 'border-dashed border-border bg-background/30 text-muted-foreground hover:border-muted-foreground/50 hover:text-foreground'"
               @click="emit('amsChange', slot, 'custom')"
             >
-              Manuell
+              {{ t('slicer.filament.manual') }}
             </button>
           </div>
         </div>
@@ -204,7 +206,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
               :for="`${baseId}-material-${slot.slotIndex}`"
               class="text-[11px] font-normal text-muted-foreground"
             >
-              Material-Familie
+              {{ t('slicer.filament.materialFamilyLabel') }}
             </Label>
             <Select
               :model-value="slot.materialFamily || undefined"
@@ -214,7 +216,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
                 :id="`${baseId}-material-${slot.slotIndex}`"
                 class="w-full text-xs"
               >
-                <SelectValue placeholder="Material" />
+                <SelectValue :placeholder="t('slicer.filament.materialPlaceholder')" />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
@@ -222,7 +224,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
                   :key="family"
                   :value="family"
                 >
-                  {{ family }}
+                  {{ family === 'All' ? t('slicer.filament.allFamilies') : family }}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -233,7 +235,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
               :for="`${baseId}-profile-${slot.slotIndex}`"
               class="text-[11px] font-normal text-muted-foreground"
             >
-              Bambu Studio Filament-Profil
+              {{ t('slicer.filament.profileLabel') }}
             </Label>
             <Combobox
               :model-value="slot.profileId"
@@ -251,12 +253,12 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
               </ComboboxAnchor>
 
               <ComboboxList class="w-[var(--reka-combobox-trigger-width)] min-w-64">
-                <ComboboxInput placeholder="Filament-Profil suchen..." />
-                <ComboboxEmpty>Kein Profil gefunden.</ComboboxEmpty>
+                <ComboboxInput :placeholder="t('slicer.filament.profileSearchPlaceholder')" />
+                <ComboboxEmpty>{{ t('slicer.filament.noProfileFound') }}</ComboboxEmpty>
                 <ComboboxViewport class="max-h-60">
                   <ComboboxGroup
                     v-if="getFilteredFilamentsForSlot(slot).bambu.length > 0"
-                    heading="Bambu Lab"
+                    :heading="t('slicer.filament.vendorBambu')"
                   >
                     <ComboboxItem
                       v-for="fil in getFilteredFilamentsForSlot(slot).bambu"
@@ -272,7 +274,7 @@ function getSelectedProfileLabel(slot: SlotAssignment): string {
                   </ComboboxGroup>
                   <ComboboxGroup
                     v-if="getFilteredFilamentsForSlot(slot).other.length > 0"
-                    heading="Generic / Drittanbieter"
+                    :heading="t('slicer.filament.vendorOther')"
                   >
                     <ComboboxItem
                       v-for="fil in getFilteredFilamentsForSlot(slot).other"

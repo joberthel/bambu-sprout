@@ -1951,4 +1951,22 @@ describe('pOST /api/printer/files', () => {
     expect(unsupportedRes.statusCode).toBe(501)
     await unsupportedApp.close()
   })
+
+  it('handles bridge error events without crashing and detaches listener on close', async () => {
+    const bridge = createFakeBridge(false)
+    const app = await buildServer({
+      bridge,
+      ftps: createFakeFtps(),
+      go2rtcUrl: 'http://127.0.0.1:1984',
+    })
+
+    expect(bridge.listenerCount('error')).toBe(1)
+    expect(() => bridge.emit('error', new Error('connack timeout'))).not.toThrow()
+
+    const healthRes = await app.inject({ method: 'GET', url: '/api/health' })
+    expect(healthRes.statusCode).toBe(200)
+
+    await app.close()
+    expect(bridge.listenerCount('error')).toBe(0)
+  })
 })

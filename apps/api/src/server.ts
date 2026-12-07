@@ -22,6 +22,7 @@ import { parseEnv } from './env.js'
 import { BambuFtpsClient, isFtpNotFoundError, isValidPrintFilename, isValidTimelapseFilename } from './ftps.js'
 import { MockBambuBridge, MockStorageClient } from './mock.js'
 import { BambuBridge, normalizePrintFilePath } from './mqtt.js'
+import { pushPreferencesPatchSchema, pushPreferencesSchema, PushService, webPushSubscriptionSchema } from './push.js'
 import { HttpSlicerClient, matchPrinterFilamentsToProfiles, MockSlicerClient } from './slicer.js'
 import { PrinterStorageClient } from './storage.js'
 import { extractThreeMfThumbnail, MOCK_THUMBNAIL_PNG, ThumbnailCache } from './thumbnail.js'
@@ -29,8 +30,10 @@ import { BambuTunnelClient } from './tunnel.js'
 
 export interface BridgeLike {
   getState: () => PrinterState
-  on: (event: 'state', listener: (state: PrinterState) => void) => unknown
-  off: (event: 'state', listener: (state: PrinterState) => void) => unknown
+  on: ((event: 'state', listener: (state: PrinterState) => void) => unknown)
+    & ((event: 'error', listener: (error: Error) => void) => unknown)
+  off: ((event: 'state', listener: (state: PrinterState) => void) => unknown)
+    & ((event: 'error', listener: (error: Error) => void) => unknown)
   pause: () => void
   resume: () => void
   stop: () => void
@@ -69,6 +72,8 @@ export type ServerOptions = ServerStorageOptions & {
   slicer?: SlicerLike
   slicerUrl?: string
   publicDir?: string
+  dataDir?: string
+  push?: PushService
   fetchImpl?: typeof fetch
   logger?: boolean
   readOnly?: boolean
@@ -407,6 +412,11 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   const readOnly = options.readOnly ?? false
   const mock = options.mock ?? false
   const thumbnailCache = new ThumbnailCache(50)
+  const pushService = options.push ?? new PushService({
+    dataDir: options.dataDir,
+    logger: app.log,
+  })
+  await pushService.init()
   const slicerClient: SlicerLike | null = options.slicer
     ?? (options.slicerUrl
       ? new HttpSlicerClient({ baseUrl: options.slicerUrl, fetchImpl })
@@ -475,9 +485,15 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     const payload = JSON.stringify({ type: 'state', data: state })
     for (const socket of sockets)
       safeSend(socket, payload)
+    void pushService.handleStateUpdate(state)
+  }
+
+  const handleBridgeError = (err: Error): void => {
+    app.log.warn({ err }, 'Printer MQTT bridge error')
   }
 
   options.bridge.on('state', handleStateUpdate)
+  options.bridge.on('error', handleBridgeError)
   app.addHook('preClose', async () => {
     const teardowns = [...activeStreamTeardowns]
     activeStreamTeardowns.clear()
@@ -488,6 +504,7 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
   app.addHook('onClose', async () => {
     clearInterval(heartbeatTimer)
     options.bridge.off('state', handleStateUpdate)
+    options.bridge.off('error', handleBridgeError)
     for (const socket of sockets)
       socket.close()
     sockets.clear()
@@ -1582,6 +1599,99 @@ export async function buildServer(options: ServerOptions): Promise<FastifyInstan
     }
   })
 
+  const pushEndpointBodySchema = z.object({
+    endpoint: z.string().url().max(2048),
+  })
+
+  const pushSubscribeBodySchema = z.object({
+    subscription: webPushSubscriptionSchema,
+    preferences: pushPreferencesSchema.partial().optional(),
+  })
+
+  const pushPreferencesUpdateBodySchema = z.object({
+    endpoint: z.string().url().max(2048),
+    preferences: pushPreferencesPatchSchema,
+  })
+
+  app.get('/api/push/config', async () => {
+    const publicKey = await pushService.getPublicKey()
+    return {
+      supported: true,
+      publicKey,
+    }
+  })
+
+  app.post('/api/push/status', async (request, reply) => {
+    const parsed = pushEndpointBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid push endpoint' })
+
+    const preferences = pushService.getSubscriptionPreferences(parsed.data.endpoint)
+    return {
+      subscribed: preferences !== null,
+      preferences,
+    }
+  })
+
+  app.post('/api/push/subscribe', async (request, reply) => {
+    const parsed = pushSubscribeBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid push subscription payload' })
+
+    const record = await pushService.subscribe(
+      parsed.data.subscription,
+      parsed.data.preferences,
+    )
+    return {
+      ok: true,
+      preferences: record.preferences,
+    }
+  })
+
+  app.patch('/api/push/preferences', async (request, reply) => {
+    const parsed = pushPreferencesUpdateBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid push preferences payload' })
+
+    const updated = await pushService.updatePreferences(
+      parsed.data.endpoint,
+      parsed.data.preferences,
+    )
+    if (!updated)
+      return reply.code(404).send({ error: 'Push subscription not found' })
+
+    return {
+      ok: true,
+      preferences: updated.preferences,
+    }
+  })
+
+  app.post('/api/push/unsubscribe', async (request, reply) => {
+    const parsed = pushEndpointBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid push endpoint' })
+
+    const removed = await pushService.unsubscribe(parsed.data.endpoint)
+    return { ok: true, removed }
+  })
+
+  app.post('/api/push/test', async (request, reply) => {
+    const parsed = pushEndpointBodySchema.safeParse(request.body)
+    if (!parsed.success)
+      return reply.code(400).send({ error: 'Invalid push endpoint' })
+
+    const result = await pushService.sendTest(parsed.data.endpoint)
+    if (!result.ok) {
+      if (result.reason === 'not_found')
+        return reply.code(404).send({ error: 'Push subscription not found' })
+      if (result.reason === 'expired')
+        return reply.code(410).send({ error: 'Push subscription expired' })
+      return reply.code(502).send({ error: 'Failed to send test push notification' })
+    }
+
+    return { ok: true }
+  })
+
   app.get('/ws', { websocket: true }, (socket) => {
     sockets.add(socket)
     socketAlive.set(socket, true)
@@ -1641,9 +1751,18 @@ async function start(): Promise<void> {
   const { bridge, storage } = createPrinterClients(env)
 
   const defaultPublicDir = path.resolve(currentDir, '../public')
+  const defaultDataDir = path.resolve(currentDir, '../data')
+  const pushService = new PushService({
+    dataDir: env.DATA_DIR ?? defaultDataDir,
+    vapidPublicKey: env.VAPID_PUBLIC_KEY,
+    vapidPrivateKey: env.VAPID_PRIVATE_KEY,
+    vapidSubject: env.VAPID_SUBJECT,
+  })
+
   const app = await buildServer({
     bridge,
     storage,
+    push: pushService,
     go2rtcUrl: env.GO2RTC_URL,
     slicerUrl: env.SLICER_URL,
     publicDir: env.PUBLIC_DIR ?? defaultPublicDir,

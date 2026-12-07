@@ -3,6 +3,7 @@ import type { CSSProperties } from 'vue'
 import type { AmsTrayState, AmsUnitState } from '@/composables/usePrinterWs'
 import { Disc3, Droplets, Flame, Thermometer } from '@lucide/vue'
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
 import {
   Card,
@@ -24,6 +25,8 @@ const props = defineProps<{
   activeTrayId: string | null
   externalSpool: AmsTrayState | null
 }>()
+
+const { t } = useI18n()
 
 const STRICT_HEX_COLOR_RE = /^[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
 const NON_NEGATIVE_INT_RE = /^\d+$/
@@ -101,7 +104,7 @@ function formatUnitTitle(unit: AmsUnitState, unitIndex: number): string {
   const displayNum = parsed !== null
     ? parsed + 1
     : unitIndex + 1
-  return `AMS #${displayNum}`
+  return t('controls.ams.unitTitle', { num: displayNum })
 }
 
 function getGlobalSlotId(unit: AmsUnitState, tray: AmsTrayState): string | null {
@@ -142,28 +145,28 @@ function getHumidityMeta(level?: number): { label: string, badgeClass: string } 
   switch (level) {
     case 1:
       return {
-        label: 'Wet',
+        label: t('controls.ams.humidity.wet'),
         badgeClass: `${base} border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-400`,
       }
     case 2:
       return {
-        label: 'Moderate',
+        label: t('controls.ams.humidity.moderate'),
         badgeClass: `${base} border-amber-500/30 bg-amber-500/15 text-amber-600 dark:text-amber-300`,
       }
     case 3:
       return {
-        label: 'Good',
+        label: t('controls.ams.humidity.good'),
         badgeClass: `${base} border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-300`,
       }
     case 4:
     case 5:
       return {
-        label: 'Dry',
+        label: t('controls.ams.humidity.dry'),
         badgeClass: `${base} border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400`,
       }
     default:
       return {
-        label: 'Unknown',
+        label: t('controls.ams.humidity.unknown'),
         badgeClass: `${base} border-border bg-muted text-muted-foreground`,
       }
   }
@@ -173,27 +176,34 @@ function formatActiveTraySummary(activeTrayId: string | null): string | null {
   if (activeTrayId === null)
     return null
   if (activeTrayId === 'external')
-    return 'External spool loaded'
+    return t('controls.ams.externalLoaded')
   const parsed = parseNonNegativeInt(activeTrayId)
   if (parsed === null)
     return null
   const unitIdx = Math.floor(parsed / 4)
   const trayIdx = parsed % 4
   if (unitIdx < 26)
-    return `Slot ${String.fromCharCode(65 + unitIdx)}${trayIdx + 1} loaded`
-  return `Slot #${parsed + 1} loaded`
+    return t('controls.ams.slotLoaded', { slot: `${String.fromCharCode(65 + unitIdx)}${trayIdx + 1}` })
+  return t('controls.ams.slotNumberLoaded', { num: parsed + 1 })
 }
 
 const activeTraySummary = computed(() => formatActiveTraySummary(props.activeTrayId))
 
 function formatHumidityText(unit: AmsUnitState): string {
   const { humidityRaw, humidity } = unit
-  if (humidityRaw !== undefined && humidity !== undefined)
-    return `${Math.round(humidityRaw)}% RH (Level ${humidity}/5)`
-  if (humidityRaw !== undefined)
-    return `${Math.round(humidityRaw)}% RH`
+  if (humidityRaw !== undefined && humidity !== undefined) {
+    return t('controls.ams.humidityLevelRh', {
+      rh: Math.round(humidityRaw),
+      level: humidity,
+    })
+  }
+  if (humidityRaw !== undefined) {
+    return t('controls.ams.humidityRh', {
+      rh: Math.round(humidityRaw),
+    })
+  }
   if (humidity !== undefined)
-    return `Level ${humidity}/5 · ${getHumidityMeta(humidity).label}`
+    return t('controls.ams.humidityLevel', { level: humidity, label: getHumidityMeta(humidity).label })
   return ''
 }
 
@@ -253,7 +263,7 @@ function getRemainBarClass(remain: number): string {
     <CardHeader class="items-center">
       <CardTitle class="flex items-center gap-1.5 text-sm font-semibold">
         <Disc3 class="h-4 w-4 text-muted-foreground" />
-        <span>AMS &amp; Filament</span>
+        <span>{{ t('controls.ams.title') }}</span>
       </CardTitle>
       <CardAction v-if="activeTraySummary" class="self-center">
         <span class="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
@@ -264,7 +274,7 @@ function getRemainBarClass(remain: number): string {
 
     <CardContent class="space-y-4">
       <p v-if="units.length === 0 && !externalSpool" class="text-xs text-muted-foreground">
-        No AMS or external spool telemetry received yet.
+        {{ t('controls.ams.noTelemetry') }}
       </p>
 
       <TooltipProvider>
@@ -281,7 +291,7 @@ function getRemainBarClass(remain: number): string {
                 class="h-auto border-orange-500/35 bg-orange-500/15 px-2 py-0.5 text-[11px] text-orange-600 dark:text-orange-300"
               >
                 <Flame class="h-3 w-3 shrink-0 text-orange-500 dark:text-orange-400" />
-                <span>Drying · {{ formatDryTime(unit.dryTimeMinutes) }} left</span>
+                <span>{{ t('controls.ams.dryingLeft', { time: formatDryTime(unit.dryTimeMinutes) }) }}</span>
               </Badge>
             </div>
 
@@ -299,7 +309,7 @@ function getRemainBarClass(remain: number): string {
                   </Badge>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {{ unit.humidity !== undefined ? `Silica status: ${getHumidityMeta(unit.humidity).label} (${unit.humidity}/5)` : 'Relative humidity' }}
+                  {{ unit.humidity !== undefined ? t('controls.ams.humidityTooltip', { label: getHumidityMeta(unit.humidity).label, level: unit.humidity }) : t('controls.ams.relativeHumidity') }}
                 </TooltipContent>
               </Tooltip>
 
@@ -332,7 +342,7 @@ function getRemainBarClass(remain: number): string {
                   variant="outline"
                   class="h-4 border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0 text-[10px] leading-4 text-emerald-600 dark:text-emerald-400"
                 >
-                  Active
+                  {{ t('common.status.active') }}
                 </Badge>
               </div>
 
@@ -343,14 +353,14 @@ function getRemainBarClass(remain: number): string {
                     ? 'border-border'
                     : 'border-dashed border-border bg-muted'"
                   :style="getSwatchStyle(tray)"
-                  :aria-label="isTrayPopulated(tray) ? `${formatPrimaryLabel(tray, 'Filament')} color swatch` : 'Empty slot'"
+                  :aria-label="isTrayPopulated(tray) ? t('controls.ams.swatchAriaLabel', { label: formatPrimaryLabel(tray, t('controls.ams.filamentFallback')) }) : t('controls.ams.emptySlotAriaLabel')"
                 />
 
                 <span
                   class="max-w-full truncate text-xs font-semibold"
                   :class="isTrayPopulated(tray) ? 'text-foreground' : 'text-muted-foreground'"
                 >
-                  {{ formatPrimaryLabel(tray, 'Empty') }}
+                  {{ formatPrimaryLabel(tray, t('common.status.empty')) }}
                 </span>
 
                 <span
@@ -372,12 +382,12 @@ function getRemainBarClass(remain: number): string {
               <div class="space-y-1 pt-0.5">
                 <template v-if="isTrayPopulated(tray) && tray.remain !== undefined && Number.isFinite(tray.remain) && tray.remain >= 0">
                   <div class="flex items-center justify-between text-[10px] tabular-nums">
-                    <span class="text-muted-foreground">RFID</span>
+                    <span class="text-muted-foreground">{{ t('controls.ams.rfid') }}</span>
                     <span class="font-medium text-foreground">{{ Math.min(100, tray.remain) }}%</span>
                   </div>
                   <Progress
                     :model-value="Math.min(100, tray.remain)"
-                    :aria-label="`${formatSlotCode(unit, unitIndex, tray, trayIndex)} remaining filament`"
+                    :aria-label="t('controls.ams.remainingFilamentAriaLabel', { slot: formatSlotCode(unit, unitIndex, tray, trayIndex) })"
                     class="h-1.5"
                     :class="getRemainBarClass(tray.remain)"
                   />
@@ -406,24 +416,24 @@ function getRemainBarClass(remain: number): string {
             <span
               class="h-8 w-8 shrink-0 rounded-full border border-border shadow-inner"
               :style="getSwatchStyle(externalSpool)"
-              :aria-label="`${formatPrimaryLabel(externalSpool, 'External spool')} color swatch`"
+              :aria-label="t('controls.ams.externalSwatchAriaLabel', { label: formatPrimaryLabel(externalSpool, t('controls.ams.externalSpool')) })"
             />
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                  External Spool
+                  {{ t('controls.ams.externalSpool') }}
                 </span>
                 <Badge
                   v-if="activeTrayId === 'external'"
                   variant="outline"
                   class="h-4 border-emerald-500/35 bg-emerald-500/15 px-1.5 py-0 text-[10px] leading-4 text-emerald-600 dark:text-emerald-400"
                 >
-                  Active
+                  {{ t('common.status.active') }}
                 </Badge>
               </div>
               <div class="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                 <span class="truncate text-xs font-semibold text-foreground">
-                  {{ formatPrimaryLabel(externalSpool, 'Loaded') }}
+                  {{ formatPrimaryLabel(externalSpool, t('controls.ams.externalSpoolLoaded')) }}
                 </span>
                 <span
                   v-if="formatSubBrand(externalSpool)"
@@ -444,12 +454,12 @@ function getRemainBarClass(remain: number): string {
           <div class="w-20 shrink-0">
             <template v-if="isTrayPopulated(externalSpool) && externalSpool.remain !== undefined && Number.isFinite(externalSpool.remain) && externalSpool.remain >= 0">
               <div class="mb-1 flex items-center justify-between text-[10px] tabular-nums">
-                <span class="text-muted-foreground">RFID</span>
+                <span class="text-muted-foreground">{{ t('controls.ams.rfid') }}</span>
                 <span class="font-medium text-foreground">{{ Math.min(100, externalSpool.remain) }}%</span>
               </div>
               <Progress
                 :model-value="Math.min(100, externalSpool.remain)"
-                aria-label="External spool remaining filament"
+                :aria-label="t('controls.ams.externalRemainingAriaLabel')"
                 class="h-1.5"
                 :class="getRemainBarClass(externalSpool.remain)"
               />

@@ -1,0 +1,90 @@
+{
+  "activeJob": {
+    "heading": "Active Job",
+    "fallbackTitle": "Active print",
+    "progress": "Progress",
+    "progressAriaLabel": "Print progress",
+    "eta": "ETA",
+    "layer": "Layer",
+    "pausing": "Pausing...",
+    "resuming": "Resuming...",
+    "printSpeed": "Print Speed",
+    "printSpeedAriaLabel": "Print speed"
+  },
+  "idleHub": {
+    "printFinished": "Print finished",
+    "printerReady": "Printer ready",
+    "sliceAndPrint": "Slice & print model",
+    "printFile": "Print file",
+    "controls": "Controls"
+  },
+  "temperatures": {
+    "nozzle": "Nozzle",
+    "heatbed": "Heatbed",
+    "chamber": "Chamber",
+    "enclosure": "Enclosure",
+    "title": "{label} Temperature",
+    "currentAndMax": "Current {current}°C · Max {max}°C",
+    "targetAriaLabel": "{label} target temperature"
+  },
+  "fans": {
+    "cooling": "Cooling",
+    "aux": "Aux",
+    "chamber": "Chamber"
+  },
+  "amsOverview": {
+    "title": "AMS & Filament",
+    "externalShort": "Ext",
+    "emptyMessage": "No AMS units or external spool detected."
+  },
+  "stopDialog": {
+    "title": "Stop current print?",
+    "description": "This cannot be resumed. The active print job will be canceled immediately.",
+    "keepPrinting": "Keep Printing",
+    "stopping": "Stopping...",
+    "confirmStop": "Stop Print"
+  },
+  "hms": {
+    "sectionAriaLabel": "Printer alerts",
+    "activeAlertOne": "1 active printer alert",
+    "activeAlertMany": "{count} active printer alerts",
+    "wikiLabel": "Bambu Wiki",
+    "wikiAriaLabel": "Open Bambu Wiki guide for HMS_{id}",
+    "severity": {
+      "info": "Info",
+      "warning": "Warning",
+      "error": "Error",
+      "fatal": "Fatal"
+    }
+  },
+  "printOptions": {
+    "title": "Print Options",
+    "invalidPlate": "Invalid plate",
+    "plateSummary": "Plate {plate}",
+    "autoLevelingShort": "Auto Leveling",
+    "flowCalShort": "Flow Cal.",
+    "timelapseShort": "Timelapse",
+    "amsShort": "AMS",
+    "buildPlate": {
+      "label": "Build Plate",
+      "description": "Plate index inside the .3mf project (1–32)"
+    },
+    "bedLeveling": {
+      "label": "Auto Bed Leveling",
+      "description": "Probe bed mesh before starting"
+    },
+    "flowCalibration": {
+      "label": "Flow Dynamics Calibration",
+      "description": "Run extrusion flow calibration"
+    },
+    "recordTimelapse": {
+      "label": "Record Timelapse",
+      "description": "Capture timelapse video to printer storage"
+    },
+    "useAms": {
+      "label": "Use AMS",
+      "descriptionWithAms": "Feed filament from connected AMS unit",
+      "descriptionWithoutAms": "No AMS detected — will use external spool if off"
+    }
+  }
+}

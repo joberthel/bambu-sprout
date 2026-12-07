@@ -1,0 +1,57 @@
+{
+  "title": "Bambu Sprout",
+  "offlineBanner": "Device is offline. Live telemetry and controls will resume when connectivity returns.",
+  "nav": {
+    "primaryAriaLabel": "Primary navigation",
+    "live": "Live",
+    "liveMobile": "Live",
+    "slice": "Slice & Print",
+    "sliceMobile": "Slice",
+    "files": "Files & Media",
+    "filesMobile": "Files",
+    "control": "Controls & AMS",
+    "controlMobile": "Controls"
+  },
+  "connection": {
+    "ariaLabel": "Connection status",
+    "title": "Connection Status",
+    "printerOffline": "Printer Offline",
+    "websocket": "WebSocket",
+    "printerMqtt": "Printer MQTT",
+    "wifiSignal": "Wi-Fi Signal",
+    "mockBadgeShort": "Mock",
+    "readOnlyBadgeShort": "RO",
+    "mockMode": "Mock Mode",
+    "readOnly": "Read-Only",
+    "clearSampleHms": "Clear Sample HMS",
+    "testSampleHms": "Test Sample HMS"
+  },
+  "commandPalette": {
+    "openAriaLabel": "Open command palette",
+    "title": "Command Palette",
+    "description": "Quickly switch tabs or trigger printer actions.",
+    "placeholder": "Type a command or search...",
+    "empty": "No matching commands found.",
+    "groups": {
+      "navigation": "Navigation",
+      "printerActions": "Printer Actions",
+      "temperaturePresets": "Temperature Presets"
+    },
+    "shortcuts": {
+      "tab1": "Tab 1",
+      "tab2": "Tab 2",
+      "tab3": "Tab 3",
+      "tab4": "Tab 4"
+    },
+    "actions": {
+      "lightOff": "Turn light off",
+      "lightOn": "Turn light on",
+      "pausePrint": "Pause print",
+      "resumePrint": "Resume print",
+      "homeAllAxes": "Home All Axes",
+      "preheatPla": "Preheat PLA",
+      "preheatPetg": "Preheat PETG",
+      "cooldown": "Cooldown"
+    }
+  }
+}

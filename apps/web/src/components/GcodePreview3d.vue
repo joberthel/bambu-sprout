@@ -10,6 +10,7 @@ import {
 } from '@lucide/vue'
 import { init as initGcodePreview } from 'gcode-preview'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -39,6 +40,7 @@ const props = withDefaults(defineProps<{
   buildVolume: () => ({ x: 256, y: 256, z: 256 }),
 })
 
+const { t } = useI18n()
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const containerRef = ref<HTMLDivElement | null>(null)
 
@@ -195,7 +197,7 @@ function initPreviewInstance(): void {
   catch (err) {
     webglError.value = err instanceof Error
       ? err.message
-      : '3D WebGL preview is unavailable on this device.'
+      : t('files.gcodePreview.webglUnavailable')
   }
 }
 
@@ -260,7 +262,7 @@ onBeforeUnmount(() => {
         ref="canvasRef"
         data-reka-swipe-ignore
         class="block h-full w-full touch-none"
-        aria-label="Interactive 3D G-code layer preview"
+        :aria-label="t('files.gcodePreview.canvasAria')"
       />
 
       <div
@@ -276,7 +278,7 @@ onBeforeUnmount(() => {
           class="border-zinc-800 bg-zinc-950/85 px-2 py-1 text-[11px] font-medium tabular-nums text-zinc-200 backdrop-blur-xs"
         >
           <Layers class="h-3 w-3 text-emerald-400" />
-          <span>Layer {{ currentLayer }} / {{ totalLayers }}</span>
+          <span>{{ t('files.gcodePreview.layerBadge', { current: currentLayer, total: totalLayers }) }}</span>
           <span
             v-if="currentLayerHeightMm !== null"
             class="text-zinc-400"
@@ -294,7 +296,7 @@ onBeforeUnmount(() => {
                 type="button"
                 variant="outline"
                 size="icon"
-                aria-label="Reset 3D camera"
+                :aria-label="t('files.gcodePreview.resetCameraAria')"
                 class="border-zinc-800 bg-zinc-950/85 text-zinc-300 backdrop-blur-xs hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
                 @click="resetCamera"
               >
@@ -302,14 +304,14 @@ onBeforeUnmount(() => {
               </Button>
             </TooltipTrigger>
             <TooltipContent>
-              Reset 3D camera
+              {{ t('files.gcodePreview.resetCameraAria') }}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
       </div>
 
       <div class="pointer-events-none absolute bottom-2 left-2.5 rounded bg-zinc-950/75 px-2 py-0.5 text-[10px] text-zinc-400">
-        Drag to orbit · Pinch / scroll to zoom
+        {{ t('files.gcodePreview.controlsHint') }}
       </div>
     </div>
 
@@ -323,7 +325,7 @@ onBeforeUnmount(() => {
           size="icon"
           variant="secondary"
           class="shrink-0"
-          aria-label="Previous layer"
+          :aria-label="t('files.gcodePreview.previousLayerAria')"
           :disabled="currentLayer <= 1"
           @click="stepLayer(-1)"
         >
@@ -340,7 +342,7 @@ onBeforeUnmount(() => {
             :max="Math.max(2, totalLayers)"
             :step="1"
             :disabled="totalLayers <= 1"
-            aria-label="Preview layer"
+            :aria-label="t('files.gcodePreview.layerSliderAria')"
             @update:model-value="(val) => { if (val?.[0] !== undefined) { stopAnimation(); currentLayer = val[0] } }"
           />
         </div>
@@ -349,7 +351,7 @@ onBeforeUnmount(() => {
           size="icon"
           variant="secondary"
           class="shrink-0"
-          aria-label="Next layer"
+          :aria-label="t('files.gcodePreview.nextLayerAria')"
           :disabled="currentLayer >= totalLayers"
           @click="stepLayer(1)"
         >
@@ -365,7 +367,7 @@ onBeforeUnmount(() => {
         >
           <Pause v-if="isPlaying" class="h-3.5 w-3.5" />
           <Play v-else class="h-3.5 w-3.5" />
-          <span>{{ isPlaying ? 'Pause' : 'Play' }}</span>
+          <span>{{ isPlaying ? t('common.actions.pause') : t('common.actions.play') }}</span>
         </Button>
       </div>
 
@@ -377,7 +379,7 @@ onBeforeUnmount(() => {
             size="sm"
             class="text-[11px] data-[state=on]:border-emerald-500/40 data-[state=on]:bg-emerald-500/15 data-[state=on]:text-emerald-600 dark:data-[state=on]:text-emerald-300"
           >
-            Single Layer Only
+            {{ t('files.gcodePreview.singleLayerOnly') }}
           </Toggle>
 
           <Toggle
@@ -386,7 +388,7 @@ onBeforeUnmount(() => {
             size="sm"
             class="text-[11px] data-[state=on]:border-sky-500/40 data-[state=on]:bg-sky-500/15 data-[state=on]:text-sky-600 dark:data-[state=on]:text-sky-300"
           >
-            Travel Moves
+            {{ t('files.gcodePreview.travelMoves') }}
           </Toggle>
 
           <Toggle
@@ -395,7 +397,7 @@ onBeforeUnmount(() => {
             size="sm"
             class="text-[11px] data-[state=on]:border-emerald-500/40 data-[state=on]:bg-emerald-500/15 data-[state=on]:text-emerald-600 dark:data-[state=on]:text-emerald-300"
           >
-            3D Extrusion
+            {{ t('files.gcodePreview.extrusion3d') }}
           </Toggle>
         </div>
 

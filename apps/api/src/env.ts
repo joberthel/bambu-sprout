@@ -30,7 +30,37 @@ export const envSchema = z.object({
     return value
   }, z.string().url().optional()),
   PUBLIC_DIR: z.string().min(1).optional(),
+  DATA_DIR: z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '')
+      return undefined
+    return value
+  }, z.string().min(1).optional()),
+  VAPID_PUBLIC_KEY: z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '')
+      return undefined
+    return value
+  }, z.string().min(1).optional()),
+  VAPID_PRIVATE_KEY: z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '')
+      return undefined
+    return value
+  }, z.string().min(1).optional()),
+  VAPID_SUBJECT: z.preprocess((value) => {
+    if (typeof value === 'string' && value.trim() === '')
+      return undefined
+    return value
+  }, z.string().min(1).optional()),
 }).superRefine((data, ctx) => {
+  if ((data.VAPID_PUBLIC_KEY && !data.VAPID_PRIVATE_KEY) || (!data.VAPID_PUBLIC_KEY && data.VAPID_PRIVATE_KEY)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: [
+        data.VAPID_PUBLIC_KEY ? 'VAPID_PRIVATE_KEY' : 'VAPID_PUBLIC_KEY',
+      ],
+      message: 'Both VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be set together',
+    })
+  }
+
   if (data.BAMBU_MOCK)
     return
 

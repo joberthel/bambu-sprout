@@ -9,6 +9,7 @@ import type {
 } from './types'
 import { AlertCircle, Check, ChevronsUpDown, Layers } from '@lucide/vue'
 import { computed, ref, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   Accordion,
   AccordionContent,
@@ -84,6 +85,7 @@ const emit = defineEmits<{
   'runSlice': []
 }>()
 
+const { t } = useI18n()
 const baseId = useId()
 
 const validMachines = computed(() =>
@@ -98,7 +100,7 @@ const selectedProcessLabel = computed(() => {
   const found = validProcesses.value.find(p => p.id === props.selectedProcessId)
   return found
     ? found.name
-    : (props.selectedProcessId || 'Process-Preset wählen...')
+    : (props.selectedProcessId || t('slicer.settings.processPlaceholder'))
 })
 
 const matchedLayerHeightPreset = computed<string | undefined>(() => {
@@ -123,7 +125,7 @@ watch(
 <template>
   <section class="space-y-3 rounded-xl border border-border bg-card/40 p-3.5">
     <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-      Druckeinstellungen
+      {{ t('slicer.settings.heading') }}
     </h3>
 
     <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -132,7 +134,7 @@ watch(
           :for="`${baseId}-machine`"
           class="text-[11px] font-normal text-muted-foreground"
         >
-          Drucker / Düse
+          {{ t('slicer.settings.machineLabel') }}
         </Label>
         <Select
           :model-value="selectedMachineId || undefined"
@@ -142,7 +144,7 @@ watch(
             :id="`${baseId}-machine`"
             class="w-full text-xs"
           >
-            <SelectValue placeholder="Drucker / Düse wählen" />
+            <SelectValue :placeholder="t('slicer.settings.machinePlaceholder')" />
           </SelectTrigger>
           <SelectContent>
             <SelectItem
@@ -161,7 +163,7 @@ watch(
           :for="`${baseId}-process`"
           class="text-[11px] font-normal text-muted-foreground"
         >
-          Process-Preset
+          {{ t('slicer.settings.processLabel') }}
         </Label>
         <Combobox
           :model-value="selectedProcessId"
@@ -178,8 +180,8 @@ watch(
           </ComboboxAnchor>
 
           <ComboboxList class="w-[var(--reka-combobox-trigger-width)] min-w-60">
-            <ComboboxInput placeholder="Process-Preset suchen..." />
-            <ComboboxEmpty>Kein Preset gefunden.</ComboboxEmpty>
+            <ComboboxInput :placeholder="t('slicer.settings.processSearchPlaceholder')" />
+            <ComboboxEmpty>{{ t('slicer.settings.noPresetFound') }}</ComboboxEmpty>
             <ComboboxViewport class="max-h-60">
               <ComboboxItem
                 v-for="proc in validProcesses"
@@ -203,7 +205,7 @@ watch(
         :for="`${baseId}-bed-type`"
         class="text-[11px] font-normal text-muted-foreground"
       >
-        Druckplatte (Build Plate)
+        {{ t('slicer.settings.bedTypeLabel') }}
       </Label>
       <Select
         :model-value="bedType"
@@ -213,7 +215,7 @@ watch(
           :id="`${baseId}-bed-type`"
           class="w-full text-xs"
         >
-          <SelectValue placeholder="Druckplatte wählen" />
+          <SelectValue :placeholder="t('slicer.settings.bedTypePlaceholder')" />
         </SelectTrigger>
         <SelectContent>
           <SelectItem
@@ -221,7 +223,7 @@ watch(
             :key="plate.value"
             :value="plate.value"
           >
-            {{ plate.label }}
+            {{ t(plate.labelKey) }}
           </SelectItem>
         </SelectContent>
       </Select>
@@ -233,10 +235,10 @@ watch(
     <div class="space-y-1.5">
       <div class="flex items-center justify-between text-xs">
         <Label class="text-xs font-medium text-foreground">
-          Schichthöhe (Layer Height)
+          {{ t('slicer.settings.layerHeightLabel') }}
         </Label>
         <span class="font-semibold tabular-nums text-foreground">
-          {{ layerHeight.toFixed(2) }} mm
+          {{ layerHeight.toFixed(2) }} {{ t('common.units.mm') }}
         </span>
       </div>
       <ToggleGroup
@@ -245,7 +247,7 @@ watch(
         size="sm"
         :spacing="1"
         :model-value="matchedLayerHeightPreset"
-        aria-label="Layer height presets"
+        :aria-label="t('slicer.settings.layerHeightPresetsAria')"
         class="grid w-full grid-cols-3 gap-1.5 sm:grid-cols-6"
         @update:model-value="(val) => { if (typeof val === 'string' && val) emit('update:layerHeight', Number(val)) }"
       >
@@ -269,7 +271,7 @@ watch(
     >
       <AccordionItem value="fine-settings" class="border-b-0">
         <AccordionTrigger class="py-2.5 text-xs font-medium hover:no-underline">
-          <span>Feineinstellungen (Infill {{ infillDensity }}% · {{ wallLoops }} Wände · Brim · Supports)</span>
+          <span>{{ t('slicer.settings.fineSettingsSummary', { infill: infillDensity, walls: wallLoops }) }}</span>
         </AccordionTrigger>
         <AccordionContent class="space-y-3 pb-3 pt-1">
           <!-- Infill & Wall Loops -->
@@ -280,7 +282,7 @@ watch(
             >
               <div class="flex items-center justify-between text-xs">
                 <Label class="text-xs font-medium text-foreground">
-                  Infill Density
+                  {{ t('slicer.settings.infillDensity') }}
                 </Label>
                 <span class="font-semibold tabular-nums text-foreground">
                   {{ infillDensity }}%
@@ -291,7 +293,7 @@ watch(
                 :min="0"
                 :max="100"
                 :step="5"
-                aria-label="Infill Density"
+                :aria-label="t('slicer.settings.infillDensity')"
                 @update:model-value="(val) => { if (val?.[0] !== undefined) emit('update:infillDensity', val[0]) }"
               />
             </div>
@@ -299,7 +301,7 @@ watch(
             <div class="flex flex-col justify-between rounded-lg border border-border bg-muted/30 p-3">
               <div class="flex items-center justify-between text-xs">
                 <Label class="text-xs font-medium text-foreground">
-                  Wall Loops
+                  {{ t('slicer.settings.wallLoops') }}
                 </Label>
                 <span class="font-semibold tabular-nums text-foreground">
                   {{ wallLoops }}
@@ -310,7 +312,7 @@ watch(
                   size="sm"
                   variant="secondary"
                   class="h-8 flex-1"
-                  aria-label="Decrease wall loops"
+                  :aria-label="t('slicer.settings.decreaseWallsAria')"
                   :disabled="wallLoops <= 1"
                   @click="emit('update:wallLoops', Math.max(1, wallLoops - 1))"
                 >
@@ -320,7 +322,7 @@ watch(
                   size="sm"
                   variant="secondary"
                   class="h-8 flex-1"
-                  aria-label="Increase wall loops"
+                  :aria-label="t('slicer.settings.increaseWallsAria')"
                   :disabled="wallLoops >= 12"
                   @click="emit('update:wallLoops', Math.min(12, wallLoops + 1))"
                 >
@@ -334,10 +336,10 @@ watch(
           <div class="space-y-2.5 rounded-lg border border-border bg-muted/30 p-3">
             <div class="flex items-center justify-between text-xs">
               <Label class="text-xs font-medium text-foreground">
-                Brim
+                {{ t('slicer.settings.brim') }}
               </Label>
               <span class="text-[11px] text-muted-foreground">
-                {{ brimType === 'no_brim' ? 'Disabled' : `${brimType.replace(/_/g, ' ')} · ${brimWidth} mm` }}
+                {{ brimType === 'no_brim' ? t('slicer.settings.brimDisabled') : `${t(`slicer.brimOptions.${brimType}`)} · ${brimWidth} ${t('common.units.mm')}` }}
               </span>
             </div>
             <ToggleGroup
@@ -346,7 +348,7 @@ watch(
               size="sm"
               :spacing="1"
               :model-value="brimType"
-              aria-label="Brim type"
+              :aria-label="t('slicer.settings.brimTypeAria')"
               class="grid w-full grid-cols-5 gap-1"
               @update:model-value="(val) => { if (typeof val === 'string' && val) emit('update:brimType', val as BrimType) }"
             >
@@ -356,7 +358,7 @@ watch(
                 :value="option.value"
                 class="w-full justify-center px-1.5 text-[11px] data-[state=on]:border-primary/50 data-[state=on]:bg-primary/15 data-[state=on]:text-primary"
               >
-                {{ option.label }}
+                {{ t(option.labelKey) }}
               </ToggleGroupItem>
             </ToggleGroup>
 
@@ -367,10 +369,10 @@ watch(
             >
               <div class="flex items-center justify-between text-xs">
                 <Label class="text-xs font-medium text-foreground">
-                  Brim Width
+                  {{ t('slicer.settings.brimWidth') }}
                 </Label>
                 <span class="font-semibold tabular-nums text-foreground">
-                  {{ brimWidth }} mm
+                  {{ brimWidth }} {{ t('common.units.mm') }}
                 </span>
               </div>
               <Slider
@@ -378,7 +380,7 @@ watch(
                 :min="1"
                 :max="20"
                 :step="1"
-                aria-label="Brim Width"
+                :aria-label="t('slicer.settings.brimWidth')"
                 @update:model-value="(val) => { if (val?.[0] !== undefined) emit('update:brimWidth', val[0]) }"
               />
             </div>
@@ -392,10 +394,10 @@ watch(
                   :for="`${baseId}-support-enabled`"
                   class="cursor-pointer text-xs font-medium text-foreground"
                 >
-                  Generate Supports
+                  {{ t('slicer.settings.generateSupports') }}
                 </Label>
                 <p class="text-[11px] text-muted-foreground">
-                  Add breakaway or tree scaffolding under overhangs
+                  {{ t('slicer.settings.generateSupportsDesc') }}
                 </p>
               </div>
               <Switch
@@ -414,7 +416,7 @@ watch(
                   :for="`${baseId}-support-style`"
                   class="text-[11px] font-normal text-muted-foreground"
                 >
-                  Support Style
+                  {{ t('slicer.settings.supportStyle') }}
                 </Label>
                 <Select
                   :model-value="supportType"
@@ -424,14 +426,14 @@ watch(
                     :id="`${baseId}-support-style`"
                     class="w-full text-xs"
                   >
-                    <SelectValue placeholder="Support style" />
+                    <SelectValue :placeholder="t('slicer.settings.supportStylePlaceholder')" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="normal(auto)">
-                      Normal (Auto)
+                      {{ t('slicer.settings.supportNormal') }}
                     </SelectItem>
                     <SelectItem value="tree(auto)">
-                      Tree (Auto)
+                      {{ t('slicer.settings.supportTree') }}
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -442,7 +444,7 @@ watch(
                   :for="`${baseId}-support-filament`"
                   class="text-[11px] font-normal text-muted-foreground"
                 >
-                  Support Filament
+                  {{ t('slicer.settings.supportFilament') }}
                 </Label>
                 <Select
                   :model-value="String(supportFilamentSlot)"
@@ -452,11 +454,11 @@ watch(
                     :id="`${baseId}-support-filament`"
                     class="w-full text-xs"
                   >
-                    <SelectValue placeholder="Support filament" />
+                    <SelectValue :placeholder="t('slicer.settings.supportFilamentPlaceholder')" />
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="0">
-                      Same as Object
+                      {{ t('slicer.settings.supportSameAsObject') }}
                     </SelectItem>
                     <SelectItem
                       v-for="slot in slotAssignments"
@@ -493,7 +495,7 @@ watch(
         @click="emit('runSlice')"
       >
         <Layers class="h-4 w-4" :class="{ 'animate-pulse': slicing }" />
-        <span>{{ slicing ? 'Slicing in Bambu Studio...' : 'Slice & Preview' }}</span>
+        <span>{{ slicing ? t('slicer.settings.slicingButton') : t('slicer.settings.sliceButton') }}</span>
       </Button>
     </div>
   </section>
