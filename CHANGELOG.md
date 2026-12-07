@@ -1,5 +1,37 @@
 # Changelog
 
+## [1.1.0](https://github.com/joberthel/bambu-sprout/compare/v1.0.1...v1.1.0) (2026-12-07)
+
+
+### Features
+
+* **api,web:** add 3MF thumbnails and media pagination in file browser ([067e22d](https://github.com/joberthel/bambu-sprout/commit/067e22dd7f24d9546c8ac6ee306e869872067d82))
+* **api:** add sliced print file upload for FTPS and port-6000 storage ([ba257c3](https://github.com/joberthel/bambu-sprout/commit/ba257c3a5cc39ce67263d3c3a051de475591f91b))
+* **api:** add slicer gateway endpoints, AMS filament matching, and mock slicer ([9602bc8](https://github.com/joberthel/bambu-sprout/commit/9602bc827285b95600848f7dfe4c079b63c2cfca))
+* **camera:** low-latency live view via go2rtc MSE websocket ([8335552](https://github.com/joberthel/bambu-sprout/commit/8335552e1465227f829551c62a0efe72baa92fcd))
+* **slicer,web:** add guided 3-step slicer with 3D build plate preview and multi-object arrange ([b49fe31](https://github.com/joberthel/bambu-sprout/commit/b49fe31992b1a841ae718e21d825d433b189272f))
+* **slicer:** add headless Bambu Studio CLI slicer service and profile resolver ([92d75fc](https://github.com/joberthel/bambu-sprout/commit/92d75fcbf12ee7dfb56080bd368fa3038241aed2))
+* **web:** add Bambu Studio slicer drawer with 3D G-code layer preview ([a85d789](https://github.com/joberthel/bambu-sprout/commit/a85d78975400cb52e97cbe38df8652f0cb7b1434))
+* **web:** add upload drawer and optional print start in FileBrowser ([2b2f3ee](https://github.com/joberthel/bambu-sprout/commit/2b2f3ee72e09a00e082874d4522c08741bf225ad))
+* **web:** extract shared PrintLaunchPanel for print start options ([6caebdb](https://github.com/joberthel/bambu-sprout/commit/6caebdb02189c2904bbaad419e095ba499494194))
+* **web:** restructure app shell into intent-based views with mobile-first controls ([e0d9db2](https://github.com/joberthel/bambu-sprout/commit/e0d9db202a5a09da2a0d12240b7bbd7697465a11))
+
+
+### Bug Fixes
+
+* **api:** paginate tunnel LIST_INFO frames, validate magic, and use Internal Storage wording ([3d844e2](https://github.com/joberthel/bambu-sprout/commit/3d844e2537aaf5211fa446fdf03255705a6aee95))
+* **web:** use Internal Storage wording in FileBrowser ([382951c](https://github.com/joberthel/bambu-sprout/commit/382951cad7cd100185fca9abaaca5d7f5de51cba))
+
+
+### Code Refactoring
+
+* **web:** migrate app shell, telemetry cards, and HMS banner to shadcn-vue ([9515af7](https://github.com/joberthel/bambu-sprout/commit/9515af79b68f127f504367ba41ac9ff43442bae6))
+* **web:** migrate camera feed and AMS status to shadcn-vue ([59b7811](https://github.com/joberthel/bambu-sprout/commit/59b78117b3ac5b44729b276a7541ef16fb7e56b1))
+* **web:** migrate file browser and upload drawer to shadcn-vue ([26429f7](https://github.com/joberthel/bambu-sprout/commit/26429f75f2d14d629b45598b8b52c05d831c4a4f))
+* **web:** migrate printer controls and advanced drawer to shadcn-vue ([b966d6c](https://github.com/joberthel/bambu-sprout/commit/b966d6c59e5d78ea0fc8c8ed09492f03ae7380df))
+* **web:** migrate slicer drawer and 3D G-code preview to shadcn-vue ([7a2aef6](https://github.com/joberthel/bambu-sprout/commit/7a2aef64b5871e4d7c59f8e0ccab93cc610b09a8))
+* **web:** remove legacy custom UI primitives and overlay composable ([1a1b6bb](https://github.com/joberthel/bambu-sprout/commit/1a1b6bba9a0f67288873974aa73eb9d2b1e78c9c))
+
 ## [1.0.1](https://github.com/joberthel/bambu-sprout/compare/v1.0.0...v1.0.1) (2026-12-06)
 
 
